@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import generic.util.LockFactory;
 import ghidra.framework.model.DomainFile;
 import ghidra.framework.model.DomainObject;
 import ghidra.framework.model.Project;
@@ -67,6 +68,81 @@ class GhidraProjectControllerTest {
         assertEquals(1, host.opens);
         assertThrows(IllegalStateException.class, () -> controller.openProject(directory.toString(), "other", false));
         assertSame(host.current.project, host.displayed);
+    }
+
+    @Test void switchSavesTheSourceAndRespectsTheRequestedRestoreState() throws Exception {
+        FakeHost host = new FakeHost();
+        FakeProject source = host.activate("source");
+        FakeFile file = source.file("/program", true);
+        host.configDirty = true;
+        new FakeProject(host, "target").makeFiles();
+        var controller = new GhidraProjectController(host);
+        assertThrows(IllegalStateException.class, () -> controller.openProject(directory.toString(), "target", false));
+        assertEquals("already_open", controller.openProject(directory.toString(), "source", true, true).get("status"));
+        assertEquals(0, file.saves);
+        var result = controller.openProject(directory.toString(), "target", true, true);
+        assertEquals("opened", result.get("status"));
+        assertEquals("target", result.get("name"));
+        assertEquals(source.locator.getMarkerFile().getAbsolutePath(), result.get("previous_project_path"));
+        assertEquals(1, result.get("saved_files"));
+        assertTrue(source.closed);
+        assertFalse(host.configDirty);
+        assertTrue(host.restore);
+        assertEquals(1, file.saves);
+        assertReleased(file);
+    }
+
+    @Test void missingTargetOrFailedSaveKeepsOriginalProjectOpen() throws Exception {
+        FakeHost host = new FakeHost();
+        FakeProject source = host.activate("source");
+        FakeFile file = source.file("/program", true);
+        var controller = new GhidraProjectController(host);
+        assertThrows(IOException.class, () -> controller.openProject(directory.toString(), "missing", false, true));
+        assertEquals(0, file.saves);
+        new FakeProject(host, "target").makeFiles();
+        file.failSave = true;
+        assertThrows(IOException.class, () -> controller.openProject(directory.toString(), "target", false, true));
+        assertSame(source, host.current);
+        assertFalse(source.closed);
+        assertEquals(0, host.opens);
+        assertReleased(file);
+    }
+
+    @Test void failedDestinationOpenRestoresTheSavedSourceSession() throws Exception {
+        FakeHost host = new FakeHost();
+        FakeProject source = host.activate("source");
+        new FakeProject(host, "target").makeFiles();
+        host.rejectedTarget = "target";
+        var controller = new GhidraProjectController(host);
+        var error = assertThrows(IOException.class, () -> controller.openProject(directory.toString(), "target", false, true));
+        assertTrue(error.getMessage().contains("Restored the saved project"), error.getMessage());
+        assertEquals(source.locator, host.current.locator);
+        assertSame(host.current.project, host.displayed);
+        assertTrue(host.restore);
+        assertEquals(2, host.opens);
+    }
+
+    @Test void lockedDestinationKeepsTheDirtySourceOpen() throws Exception {
+        FakeHost host = new FakeHost();
+        FakeProject source = host.activate("source");
+        FakeFile file = source.file("/program", true);
+        FakeProject target = new FakeProject(host, "target");
+        target.makeFiles();
+        var lock = LockFactory.createFileLocker(target.locator.getProjectLockFile());
+        assertTrue(lock.lock());
+        try {
+            var controller = new GhidraProjectController(host);
+            var error = assertThrows(IOException.class,
+                () -> controller.openProject(directory.toString(), "target", false, true));
+            assertTrue(error.getMessage().contains("locked"), error.getMessage());
+            assertTrue(target.locator.getProjectLockFile().isFile());
+            assertSame(source, host.current);
+            assertFalse(source.closed);
+            assertEquals(0, file.saves);
+            assertEquals(0, host.opens);
+        } finally {
+            lock.release();
+        }
     }
 
     @Test void attachmentFailureReleasesNewProjectAndPreservesAnyNewerActiveProject() throws Exception {
@@ -306,6 +382,7 @@ class GhidraProjectControllerTest {
         int creates, opens, lastOpenedClears;
         boolean onEdt, busy, configDirty, pluginDirty, remember, restore, resetOwner;
         Runnable attachFailure;
+        String rejectedTarget;
         final ProjectManager manager = proxy(ProjectManager.class, (object, method, args) -> {
             assertTrue(onEdt, method.getName());
             return switch (method.getName()) {
@@ -322,6 +399,7 @@ class GhidraProjectControllerTest {
                 }
                 case "openProject" -> {
                     opens++;
+                    if (((ProjectLocator) args[0]).getName().equals(rejectedTarget)) throw new IOException("Cannot open fixture");
                     restore = (boolean) args[1];
                     resetOwner = (boolean) args[2];
                     current = new FakeProject(this, ((ProjectLocator) args[0]).getName());
@@ -355,6 +433,11 @@ class GhidraProjectControllerTest {
             manager.setLastOpenedProject(null);
         }
         @Override public boolean hasRunningCommands(Project project) { assertTrue(onEdt); return busy; }
+        @Override public void reconcileRecovery(Project project) { assertTrue(onEdt); }
+        @Override public void saveChangedToolConfigurations(Project project) {
+            assertTrue(onEdt);
+            configDirty = false;
+        }
         @Override public boolean hasUnsavedToolConfiguration(Project project) { assertTrue(onEdt); return configDirty; }
         @Override public boolean hasUnsavedPluginData(Project project) { assertTrue(onEdt); return pluginDirty; }
     }

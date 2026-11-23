@@ -141,6 +141,8 @@ configurations.isolatedRuntime.dependencies.addAll(
 
 tasks.named('test') {
     useJUnitPlatform()
+    inputs.property('projectSwitchGuiEnabled', providers.environmentVariable('GHIDRASSIST_TEST_DISPLAY')
+        .map { !it.isBlank() }.orElse(false))
     systemProperty 'mcp.testGhidraInstallDir', file(ghidraInstallDir).canonicalPath
     dependsOn tasks.named('shadowJar')
     // Unit tests exercise one coherent public dependency set. A separate subprocess
@@ -154,6 +156,11 @@ tasks.named('test') {
         systemProperty 'mcp.packagedTestClasspath', files(hostLibraries,
             tasks.named('shadowJar').get().archiveFile.get().asFile,
             sourceSets.test.output.classesDirs).asPath
+        // Ghidra's GUI loads module libraries. Extra service-wrapper jars on Gradle's
+        // compile classpath can install conflicting XML and logging providers.
+        systemProperty 'mcp.guiTestClasspath', files(fileTree("${ghidraInstallDir}/Ghidra") {
+            include '*/*/lib/*.jar'
+        }, tasks.named('shadowJar').get().archiveFile.get().asFile, sourceSets.test.output.classesDirs).asPath
         systemProperty 'mcp.packagedJar', tasks.named('shadowJar').get().archiveFile.get().asFile.absolutePath
     }
 }

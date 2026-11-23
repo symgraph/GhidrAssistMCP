@@ -56,7 +56,7 @@ public final class ProjectControlTool implements McpTool {
     @Override public String getDescription() {
         return switch (operation) {
             case CREATE -> "Create and activate a local Ghidra project in an existing absolute parent directory. name is a project stem without .gpr/.rep. Existing projects are never overwritten; close the active project first.";
-            case OPEN -> "Open a local Ghidra project by its absolute .gpr marker path. restore_state defaults to false. Opening the same active project succeeds without reopening it; a different active project must be closed first.";
+            case OPEN -> "Open a local Ghidra project by its absolute .gpr marker path. restore_state defaults to false. Set save_current=true to save and close a different active project first. Reopening the active project returns already_open.";
             case SAVE -> "Save changed open project files and the active project's session state. Reports saved_files. Fails while tools are running commands or files are busy, read-only, or cannot be saved; requires Ghidra's project manager, but no CodeBrowser.";
             case CLOSE -> "Close the active Ghidra project and its tools while keeping MCP reachable in the project manager. Unsaved changes require save=true or discard_changes=true; both default to false and are mutually exclusive. Unsaved tool configuration or plugin data may need saving in Ghidra first. Running commands or busy files prevent closure even with discard. Closing with no active project succeeds.";
         };
@@ -72,6 +72,8 @@ public final class ProjectControlTool implements McpTool {
             case OPEN -> Map.of(
                 "path", Map.of("type", "string", "minLength", 1,
                     "description", "Absolute path to an existing .gpr project marker file"),
+                "save_current", Map.of("type", "boolean", "default", false,
+                    "description", "Save and close a different active project before opening this one"),
                 "restore_state", Map.of("type", "boolean", "default", false,
                     "description", "Restore saved session tools and views when opening the project"));
             case SAVE -> Map.of();
@@ -95,6 +97,7 @@ public final class ProjectControlTool implements McpTool {
                 "name", Map.of("type", "string"),
                 "location", Map.of("type", "string"),
                 "project_path", Map.of("type", "string"),
+                "previous_project_path", Map.of("type", "string"),
                 "saved_files", Map.of("type", "integer", "minimum", 0),
                 "discarded_changes", Map.of("type", "boolean")),
             "required", List.of("status"), "additionalProperties", false);
@@ -109,7 +112,7 @@ public final class ProjectControlTool implements McpTool {
             }
             // Validate before resolving the application controller, including in direct Java calls.
             String location = null, name = null;
-            boolean restoreState = false, save = false, discardChanges = false;
+            boolean restoreState = false, saveCurrent = false, save = false, discardChanges = false;
             switch (operation) {
                 case CREATE -> {
                     Path directory = absolutePath(requiredString(arguments, "location"), "location");
@@ -129,6 +132,7 @@ public final class ProjectControlTool implements McpTool {
                     location = marker.getParent().toString();
                     new ProjectLocator(location, name);
                     restoreState = booleanArgument(arguments, "restore_state");
+                    saveCurrent = booleanArgument(arguments, "save_current");
                 }
                 case SAVE -> { }
                 case CLOSE -> {
@@ -140,7 +144,7 @@ public final class ProjectControlTool implements McpTool {
             ProjectController controller = Objects.requireNonNull(controllers.get(), "Project controller is unavailable");
             Map<String, Object> result = switch (operation) {
                 case CREATE -> controller.createProject(location, name);
-                case OPEN -> controller.openProject(location, name, restoreState);
+                case OPEN -> controller.openProject(location, name, restoreState, saveCurrent);
                 case SAVE -> controller.saveProject();
                 case CLOSE -> controller.closeProject(save, discardChanges);
             };

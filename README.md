@@ -231,7 +231,13 @@ To open an existing project, use its absolute `.gpr` marker path:
 {"method":"tools/call","params":{"name":"open_project","arguments":{"path":"/workspace/projects/review.gpr"}}}
 ```
 
-Neither operation replaces an active project. Opening the same project again returns `already_open`; close a different active project explicitly before creating or opening another one. `restore_state` defaults to `false`; set it to `true` to restore the saved session's tools and views. Use `open_program` to launch CodeBrowser for a project program.
+To switch projects in one call, set `save_current` to `true`. GhidrAssistMCP checks the destination, saves changed project files, tool configurations, and session state, then closes the current project and opens the requested one. The result identifies the saved source in `previous_project_path` and counts its saved files in `saved_files`.
+
+```json
+{"method":"tools/call","params":{"name":"open_project","arguments":{"path":"/workspace/projects/review.gpr","save_current":true}}}
+```
+
+Opening the same project returns `already_open`. With the default `save_current=false`, opening a different project requires closing the current one first. A failed save leaves the current project open. If the destination fails after closure, MCP attempts to restore the saved source session and reports the outcome. Set `restore_state=true` to open the destination with its saved tools and views. The default is `false`. Use `open_program` to launch CodeBrowser for a project program.
 
 Save changed open project files and session state:
 

@@ -18,6 +18,7 @@ import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 import docking.DefaultActionContext;
+import generic.util.LockFactory;
 import ghidra.framework.main.FrontEndTool;
 import ghidra.framework.model.DomainFile;
 import ghidra.framework.model.DomainObject;
@@ -28,6 +29,7 @@ import ghidra.framework.model.ProjectManager;
 import ghidra.framework.model.ToolManager;
 import ghidra.framework.model.Workspace;
 import ghidra.framework.options.SaveState;
+import ghidra.framework.plugintool.PluginTool;
 import ghidra.util.SystemUtilities;
 import ghidra.util.task.TaskMonitor;
 
@@ -68,26 +70,82 @@ public final class GhidraProjectController implements ProjectController {
     }
 
     @Override
-    public Map<String, Object> openProject(String location, String name, boolean restoreState) throws Exception {
-        ProjectLocator locator = locator(location, name, false);
+    public Map<String, Object> openProject(String location, String name, boolean restoreState,
+                                          boolean saveCurrent) throws Exception {
+        ProjectLocator target = locator(location, name, false);
+        Project previous = host.onEdt(() -> host.projectManager().getActiveProject());
+        if (previous != null && !previous.isClosed() && sameProject(target, previous.getProjectLocator())) {
+            return host.onEdt(() -> {
+                if (host.projectManager().getActiveProject() != previous || previous.isClosed()) {
+                    throw new IllegalStateException("The active project changed while opening " + target);
+                }
+                host.reconcileRecovery(previous);
+                return result(previous, "already_open");
+            });
+        }
+        if (previous != null && !saveCurrent) {
+            throw new IllegalStateException("Project '" + previous.getName() +
+                "' is already open. Use open_project with save_current=true to save it and switch projects.");
+        }
+        if (!target.getMarkerFile().isFile() || !target.getProjectDir().isDirectory()) {
+            throw new IOException("Ghidra project not found: " + target.getMarkerFile());
+        }
+        if (previous == null) {
+            return host.onEdt(() -> result(open(target, restoreState), "opened"));
+        }
+        requireBackgroundThread();
+        if (target.getProjectLockFile().exists()) {
+            // A lock file can outlive its owner. Use Ghidra's normal, non-forcing lock
+            // operation to distinguish an available project from one still in use.
+            var lock = LockFactory.createFileLocker(target.getProjectLockFile());
+            if (!lock.lock()) throw new IOException("Destination project is locked: " + target.getMarkerFile());
+            lock.release();
+        }
+
+        ProjectLocator original = previous.getProjectLocator();
+        Map<String, Object> closed = close(previous, true, false, true);
         return host.onEdt(() -> {
-            ProjectManager manager = host.projectManager();
-            Project current = manager.getActiveProject();
-            if (current != null && !current.isClosed()
-                    && locator.equals(current.getProjectLocator())) {
-                return result(current, "already_open");
+            try {
+                Map<String, Object> opened = result(open(target, restoreState), "opened");
+                opened.put("previous_project_path", original.getMarkerFile().getAbsolutePath());
+                opened.put("saved_files", closed.get("saved_files"));
+                return opened;
+            } catch (Exception failure) {
+                // Ghidra permits one active project. Restore the saved session only if the
+                // destination failed and no GUI action has selected another project.
+                String outcome;
+                if (host.projectManager().getActiveProject() == null) {
+                    try {
+                        open(original, true);
+                        outcome = "Restored the saved project " + original.getMarkerFile();
+                    } catch (Exception restoreFailure) {
+                        failure.addSuppressed(restoreFailure);
+                        outcome = "Could not restore " + original.getMarkerFile() + ": " + restoreFailure.getMessage();
+                    }
+                } else {
+                    outcome = "The active project is " + host.projectManager().getActiveProject().getProjectLocator();
+                }
+                throw new IOException("Could not open " + target.getMarkerFile() + ": " +
+                    failure.getMessage() + ". " + outcome, failure);
             }
-            requireNoActiveProject(manager);
-            if (!locator.getMarkerFile().isFile() || !locator.getProjectDir().isDirectory()) {
-                throw new IOException("Ghidra project not found: " + locator.getMarkerFile());
-            }
-            Project opened = manager.openProject(locator, restoreState, false);
-            if (opened == null) {
-                throw new IOException("Ghidra did not open the project: " + locator.getMarkerFile());
-            }
-            attach(opened);
-            return result(opened, "opened");
         });
+    }
+
+    private static boolean sameProject(ProjectLocator target, ProjectLocator current) throws IOException {
+        if (target.equals(current)) return true;
+        return target.getMarkerFile().isFile() && current.getMarkerFile().isFile() &&
+            target.getProjectDir().isDirectory() && current.getProjectDir().isDirectory() &&
+            Files.isSameFile(target.getProjectDir().toPath(), current.getProjectDir().toPath());
+    }
+
+    /** Called on the EDT. Never close a project a concurrent GUI action opened. */
+    private Project open(ProjectLocator locator, boolean restoreState) throws Exception {
+        ProjectManager manager = host.projectManager();
+        requireNoActiveProject(manager);
+        Project opened = manager.openProject(locator, restoreState, false);
+        if (opened == null) throw new IOException("Ghidra did not open the project: " + locator.getMarkerFile());
+        attach(opened);
+        return opened;
     }
 
     private void attach(Project project) throws Exception {
@@ -95,6 +153,7 @@ public final class GhidraProjectController implements ProjectController {
             if (host.projectManager().getActiveProject() != project || project.isClosed()) {
                 throw new IllegalStateException("The active Ghidra project changed before it could be displayed");
             }
+            host.reconcileRecovery(project);
             host.setActiveProject(project);
         } catch (Exception error) {
             // Release the newly acquired project lock if UI attachment fails.
@@ -132,10 +191,16 @@ public final class GhidraProjectController implements ProjectController {
             return new LinkedHashMap<>(Map.of("status", "already_closed", "name", "",
                 "location", "", "project_path", ""));
         }
+        return close(project, save, discardChanges, false);
+    }
+
+    private Map<String, Object> close(Project project, boolean save, boolean discardChanges,
+                                      boolean saveToolConfigurations) throws Exception {
         Map<String, Object> result = result(project, "closed");
         try (LockedData data = lockOpenData(project)) {
             boolean changed = host.onEdt(() -> {
                 requireCurrent(project);
+                if (saveToolConfigurations) host.saveChangedToolConfigurations(project);
                 if (!discardChanges && host.hasUnsavedToolConfiguration(project)) {
                     throw new IllegalStateException("A tool has unsaved configuration. Save its configuration in Ghidra before closing, or use discard_changes=true.");
                 }
@@ -408,6 +473,8 @@ public final class GhidraProjectController implements ProjectController {
         <T> T onEdt(CheckedSupplier<T> action) throws Exception;
         ProjectManager projectManager();
         void setActiveProject(Project project) throws Exception;
+        void reconcileRecovery(Project project);
+        void saveChangedToolConfigurations(Project project) throws IOException;
         void closeDisplayedProject(Project project, boolean discardChanges) throws Exception;
         boolean hasRunningCommands(Project project);
         boolean hasUnsavedToolConfiguration(Project project);
@@ -456,6 +523,32 @@ public final class GhidraProjectController implements ProjectController {
             return tool;
         }
         @Override public ProjectManager projectManager() { return owner().getProjectManager(); }
+        @Override public void reconcileRecovery(Project project) {
+            ProjectRecovery.reconcile(owner(), project);
+        }
+        @Override public void saveChangedToolConfigurations(Project project) throws IOException {
+            Map<String, PluginTool> dirty = new LinkedHashMap<>();
+            for (PluginTool tool : project.getToolManager().getRunningTools()) {
+                if (tool.hasConfigChanged() && dirty.putIfAbsent(tool.getToolName(), tool) != null) {
+                    throw new IOException("Multiple windows have unsaved settings for the same tool template: " +
+                        tool.getToolName() + ". Save the desired configurations in Ghidra before switching.");
+                }
+            }
+            var services = project.getToolServices();
+            var chest = services.getToolChest();
+            for (PluginTool tool : dirty.values()) {
+                String name = tool.getToolName();
+                var before = chest.getToolTemplate(name);
+                // saveTool clears the dirty flag before attempting to replace the template.
+                // ToolChest publishes the new template only if the disk write succeeded.
+                try {
+                    services.saveTool(tool);
+                } finally {
+                    if (chest.getToolTemplate(name) == before) tool.setConfigChanged(true);
+                }
+                if (tool.hasConfigChanged()) throw new IOException("Ghidra could not save tool configuration: " + name);
+            }
+        }
         @Override public void setActiveProject(Project project) throws Exception {
             // Opening without restoring session data leaves the manager with no workspace.
             // WorkspacePanel requires an active one, even when no tools are restored.

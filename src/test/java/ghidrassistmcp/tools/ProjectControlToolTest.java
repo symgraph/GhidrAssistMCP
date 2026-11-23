@@ -43,8 +43,12 @@ class ProjectControlToolTest {
         ProjectControlTool tool = tool(Operation.OPEN, fixture);
         assertSuccess(tool, tool.execute(Map.of("path", marker.toString()), null));
         assertSuccess(tool, tool.execute(Map.of("path", marker.toString(), "restore_state", true), null));
-        assertEquals(List.of(List.of("open", directory.toString(), "example", false),
-            List.of("open", directory.toString(), "example", true)), fixture.calls);
+        assertSuccess(tool, tool.execute(Map.of("path", marker.toString(), "save_current", true), null));
+        assertEquals(List.of(List.of("open", directory.toString(), "example", false, false),
+            List.of("open", directory.toString(), "example", true, false),
+            List.of("open", directory.toString(), "example", false, true)), fixture.calls);
+        assertError(tool.execute(Map.of("path", marker.toString(), "save_current", "yes"), null));
+        assertEquals(3, fixture.calls.size());
     }
 
     @Test void openingExistingMarkerPreservesItsLegalProjectStem() throws IOException {
@@ -52,7 +56,7 @@ class ProjectControlToolTest {
         Controller fixture = new Controller();
         ProjectControlTool tool = tool(Operation.OPEN, fixture);
         assertSuccess(tool, tool.execute(Map.of("path", marker.toString()), null));
-        assertEquals(List.of(List.of("open", directory.toString(), "legacy.rep", false)), fixture.calls);
+        assertEquals(List.of(List.of("open", directory.toString(), "legacy.rep", false, false)), fixture.calls);
     }
 
     @Test void saveAndCloseDispatchWithoutAddingImplicitSaveOrDiscard() {
@@ -161,8 +165,8 @@ class ProjectControlToolTest {
             calls.add(List.of("create", location, name));
             return result("created", location, name);
         }
-        @Override public Map<String, Object> openProject(String location, String name, boolean restoreState) throws Exception {
-            calls.add(List.of("open", location, name, restoreState));
+        @Override public Map<String, Object> openProject(String location, String name, boolean restoreState, boolean saveCurrent) throws Exception {
+            calls.add(List.of("open", location, name, restoreState, saveCurrent));
             return result("opened", location, name);
         }
         @Override public Map<String, Object> saveProject() throws Exception {

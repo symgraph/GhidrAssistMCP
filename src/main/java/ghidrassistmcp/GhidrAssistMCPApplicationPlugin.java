@@ -19,6 +19,7 @@ import ghidra.framework.plugintool.PluginTool;
 import ghidra.framework.plugintool.ProjectPluginEvent;
 import ghidra.framework.plugintool.util.PluginStatus;
 import ghidra.util.Msg;
+import ghidrassistmcp.project.ProjectRecovery;
 
 /** Application owner of MCP; CodeBrowser plugins are adapters to this runtime. */
 @PluginInfo(status = PluginStatus.RELEASED, packageName = MiscellaneousPluginPackage.NAME,
@@ -71,6 +72,8 @@ public final class GhidrAssistMCPApplicationPlugin extends Plugin implements App
             observedTools = null;
         }
         if (project != null) {
+            // File > Open and File > Reopen send this event before notifying project listeners.
+            ProjectRecovery.reconcile((FrontEndTool) tool, project);
             observedTools = project.getToolManager();
             observedTools.addWorkspaceChangeListener(workspaceListener);
             for (PluginTool browser : observedTools.getRunningTools()) {
