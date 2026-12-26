@@ -181,7 +181,11 @@ public final class GhidraProjectController implements ProjectController {
     }
 
     @Override
-    public Map<String, Object> closeProject(boolean save, boolean discardChanges) throws Exception {
+    public Map<String, Object> closeProject(boolean save, boolean discardChanges,
+                                             boolean saveToolConfigurations) throws Exception {
+        if (saveToolConfigurations && !save) {
+            throw new IllegalArgumentException("save_tool_configurations requires save=true");
+        }
         if (save && discardChanges) {
             throw new IllegalArgumentException("save and discard_changes are mutually exclusive");
         }
@@ -191,7 +195,7 @@ public final class GhidraProjectController implements ProjectController {
             return new LinkedHashMap<>(Map.of("status", "already_closed", "name", "",
                 "location", "", "project_path", ""));
         }
-        return close(project, save, discardChanges, false);
+        return close(project, save, discardChanges, saveToolConfigurations);
     }
 
     private Map<String, Object> close(Project project, boolean save, boolean discardChanges,
@@ -202,7 +206,7 @@ public final class GhidraProjectController implements ProjectController {
                 requireCurrent(project);
                 if (saveToolConfigurations) host.saveChangedToolConfigurations(project);
                 if (!discardChanges && host.hasUnsavedToolConfiguration(project)) {
-                    throw new IllegalStateException("A tool has unsaved configuration. Save its configuration in Ghidra before closing, or use discard_changes=true.");
+                    throw new IllegalStateException("A tool has unsaved configuration. Save its configuration in Ghidra or use save=true with save_tool_configurations=true to update changed tool templates.");
                 }
                 return project.hasChanged();
             });

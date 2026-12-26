@@ -11,5 +11,9 @@ public interface ProjectController {
     Map<String, Object> openProject(String location, String name, boolean restoreState,
                                     boolean saveCurrent) throws Exception;
     Map<String, Object> saveProject() throws Exception;
-    Map<String, Object> closeProject(boolean save, boolean discardChanges) throws Exception;
+    default Map<String, Object> closeProject(boolean save, boolean discardChanges) throws Exception {
+        return closeProject(save, discardChanges, false);
+    }
+    Map<String, Object> closeProject(boolean save, boolean discardChanges, boolean saveToolConfigurations)
+        throws Exception;
 }

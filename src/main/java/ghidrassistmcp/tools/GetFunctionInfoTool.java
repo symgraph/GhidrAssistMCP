@@ -69,6 +69,10 @@ public class GetFunctionInfoTool implements McpTool {
         info.append("Name: ").append(function.getName(true)).append("\n");
         info.append("Entry Point: ").append(function.getEntryPoint()).append("\n");
         info.append("Body: ").append(function.getBody()).append("\n");
+        info.append("Signature Source: ").append(function.getSignatureSource().name()).append("\n");
+        if (function.getSignatureSource() == ghidra.program.model.symbol.SourceType.DEFAULT) {
+            info.append(GetFunctionPrototypeTool.DEFAULT_WARNING).append("\n");
+        }
         info.append("Parameter Count: ").append(function.getParameterCount()).append("\n");
         info.append("Return Type: ").append(function.getReturnType()).append("\n");
         info.append("Signature: ").append(function.getSignature()).append("\n");

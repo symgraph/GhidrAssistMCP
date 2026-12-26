@@ -247,7 +247,7 @@ public class XrefsTool implements McpTool {
         // Get XREFs FROM the function (callees)
         if (direction.equals("from") || direction.equals("both")) {
             result.append("## References FROM function (callees):\n");
-            Set<Function> calledFunctions = function.getCalledFunctions(null);
+            Set<Function> calledFunctions = function.getCalledFunctions(TaskMonitor.DUMMY);
 
             int calleeCount = 0;
             for (Function calledFunc : calledFunctions) {
@@ -256,14 +256,36 @@ public class XrefsTool implements McpTool {
                 }
 
                 result.append("  - ").append(calledFunc.getEntryPoint())
-                      .append(" (").append(calledFunc.getName()).append(")\n");
+                      .append(" (").append(calledFunc.getName(true)).append(")\n");
                 calleeCount++;
                 totalCount++;
             }
 
-            if (calledFunctions.isEmpty()) {
+            // The function graph omits unresolved indirect dispatch. Report the
+            // call site separately, without claiming a particular runtime target.
+            boolean truncated = calledFunctions.size() > limit;
+            if (!truncated) {
+                boolean heading = false;
+                for (var instruction : program.getListing().getInstructions(function.getBody(), true)) {
+                    var flow = instruction.getFlowType();
+                    if (!flow.isCall() || !flow.isComputed()) continue;
+                    if (calleeCount >= limit) {
+                        truncated = true;
+                        break;
+                    }
+                    if (!heading) {
+                        result.append("## Indirect call sites (instruction addresses):\n");
+                        heading = true;
+                    }
+                    result.append("  - ").append(instruction.getAddress())
+                          .append("  ").append(instruction).append("\n");
+                    calleeCount++;
+                    totalCount++;
+                }
+            }
+            if (calleeCount == 0) {
                 result.append("  No called functions found.\n");
-            } else if (calleeCount >= limit) {
+            } else if (truncated) {
                 result.append("  ... (limited to ").append(limit).append(" results)\n");
             }
         }

@@ -16,15 +16,22 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+
+import ghidra.base.project.GhidraProject;
+import ghidra.framework.Application;
+import ghidra.framework.ApplicationConfiguration;
+import ghidra.program.model.listing.Program;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-/** Exercises the real HTTP transport with no CodeBrowser or loaded program. */
+/** Exercises the real HTTP transport without a CodeBrowser. */
 class StreamableHttpIntegrationTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final HttpClient client = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5)).build();
+    private volatile Program fixture;
     private GhidrAssistMCPBackend backend;
     private GhidrAssistMCPServer server;
     private URI endpoint;
@@ -33,7 +40,9 @@ class StreamableHttpIntegrationTest {
 
     @BeforeEach
     void startServerWithoutProgram() throws Exception {
-        backend = new GhidrAssistMCPBackend();
+        backend = new GhidrAssistMCPBackend() {
+            @Override public Program getCurrentProgram() { return fixture; }
+        };
         server = new GhidrAssistMCPServer("127.0.0.1", 0, backend);
         server.start();
         endpoint = URI.create("http://127.0.0.1:" + server.getBoundPort() + "/mcp");
@@ -45,7 +54,7 @@ class StreamableHttpIntegrationTest {
         assertEquals(200, initialized.statusCode(), initialized.body());
         assertEquals("2025-11-25", json(initialized).path("result")
             .path("protocolVersion").asText());
-        assertEquals("3.1.0", json(initialized).path("result")
+        assertEquals("3.2.0", json(initialized).path("result")
             .path("serverInfo").path("version").asText());
         sessionId = initialized.headers().firstValue("Mcp-Session-Id").orElse(null);
         HttpResponse<String> ready = send("notifications/initialized", Map.of(), false);
@@ -68,10 +77,51 @@ class StreamableHttpIntegrationTest {
         assertTrue(names.containsAll(Set.of("get_pseudocode", "get_disassembly",
             "get_function_hash", "get_function_byte_pattern", "get_function_prototype",
             "list_project_files", "open_program", "create_project", "open_project",
-            "save_project", "close_project")), names.toString());
+            "save_project", "close_project", "inspect_dispatch_table", "preview_structure",
+            "compare_function_signatures", "search_string_fragments")), names.toString());
         assertFalse(names.contains("get_code"));
         assertFalse(names.contains("get_function_signature"));
         assertFalse(names.contains("scripts"));
+    }
+
+    @Test @EnabledIfEnvironmentVariable(named = "GHIDRASSIST_RECOVERY_DIR", matches = ".+")
+    void readsRecoveryEvidenceOverHttpWithProgramSelection() throws Exception {
+        if (!Application.isInitialized()) {
+            var config = new ApplicationConfiguration();
+            config.setInitializeLogging(false);
+            Application.initializeApplication(new ghidra.GhidraApplicationLayout(
+                new java.io.File(System.getProperty("mcp.testGhidraInstallDir"))), config);
+        }
+        ghidra.util.classfinder.ClassSearcher.search(ghidra.util.task.TaskMonitor.DUMMY);
+        ghidra.framework.protocol.ghidra.Handler.registerHandler();
+        var project = GhidraProject.openProject(System.getenv("GHIDRASSIST_RECOVERY_DIR"), "cpp_lab");
+        try {
+            fixture = project.openProgram("/", "cpp-moderate", true);
+            long revision = fixture.getModificationNumber();
+            var symbol = fixture.getSymbolTable().getSymbols("vtable").next();
+            String table = symbol.getAddress().toString();
+            assertEquals(4, recovery("inspect_dispatch_table", Map.of("address", table))
+                .at("/tables/0/slots").size());
+            assertFalse(recovery("search_string_fragments", Map.of("text", "meter.cpp")).path("matches").isEmpty());
+            assertEquals(2, recovery("compare_function_signatures", Map.of("function", "billing::quote_tariff"))
+                .path("rename_preview").size());
+            assertFalse(recovery("preview_structure", Map.of("function", "billing::Linear::charge",
+                "variable_name", "this")).path("fields").isEmpty());
+            assertEquals(revision, fixture.getModificationNumber());
+        } finally {
+            fixture = null;
+            project.close();
+        }
+    }
+
+    private JsonNode recovery(String name, Map<String, Object> args) throws Exception {
+        var arguments = new java.util.HashMap<>(args);
+        arguments.put("program_name", "/cpp-moderate");
+        var response = send("tools/call", Map.of("name", name, "arguments", arguments), true);
+        JsonNode result = json(response).path("result");
+        assertFalse(result.path("isError").asBoolean(), response.body());
+        assertTrue(result.path("structuredContent").isObject(), response.body());
+        return result.path("structuredContent");
     }
 
     @Test

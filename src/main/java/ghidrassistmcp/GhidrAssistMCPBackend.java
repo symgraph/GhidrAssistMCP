@@ -210,7 +210,7 @@ public class GhidrAssistMCPBackend implements McpBackend {
         legacyAliases.putAll(tools);
         tools.clear();
         toolEnabledStates.clear();
-        for (McpTool canonical : RationalizedToolCatalog.rationalize(originalTools)) {
+        for (McpTool canonical : RationalizedToolCatalog.rationalize(originalTools, decompilerService)) {
             registerTool(canonical);
             toolEnabledStates.put(canonical.getName(),
                 originalDefaults.getOrDefault(canonical.getLegacyName(), true));
@@ -764,7 +764,7 @@ public class GhidrAssistMCPBackend implements McpBackend {
     
     @Override
     public McpSchema.Implementation getServerInfo() {
-        return new McpSchema.Implementation("ghidrassistmcp", "3.1.0");
+        return new McpSchema.Implementation("ghidrassistmcp", "3.2.0");
     }
     
     @Override

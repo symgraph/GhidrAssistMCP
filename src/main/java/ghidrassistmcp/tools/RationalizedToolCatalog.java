@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 import ghidrassistmcp.McpTool;
+import ghidrassistmcp.decompiler.DecompilerService;
 
 /** One discoverable name and input contract per user intent; implementations remain shared. */
 public final class RationalizedToolCatalog {
@@ -18,7 +19,7 @@ public final class RationalizedToolCatalog {
         originals.forEach(tool -> this.originals.put(tool.getName(), tool));
     }
 
-    public static List<McpTool> rationalize(Collection<McpTool> originals) {
+    public static List<McpTool> rationalize(Collection<McpTool> originals, DecompilerService service) {
         RationalizedToolCatalog c = new RationalizedToolCatalog(originals);
         c.build();
         // This tool already exposes its canonical contract, including its output schema.
@@ -28,6 +29,10 @@ public final class RationalizedToolCatalog {
         c.tools.add(new GetFunctionHashTool());
         c.tools.add(new GetFunctionPrototypeTool());
         c.tools.add(new GetDataVariableTool());
+        c.tools.add(new InspectDispatchTableTool(service));
+        c.tools.add(new PreviewStructureTool(service));
+        c.tools.add(new CompareFunctionSignaturesTool(service));
+        c.tools.add(new SearchStringFragmentsTool());
         c.tools.add(new GetDisassemblyRangeTool());
         for (ProjectControlTool.Operation operation : ProjectControlTool.Operation.values()) {
             c.tools.add(new ProjectControlTool(operation));
@@ -92,7 +97,7 @@ public final class RationalizedToolCatalog {
         tool("xrefs", "get_xrefs_to", "Get incoming references to an address, including reference types.").select("direction", "to").parameters("address", "limit").required("address").readOnly();
         tool("xrefs", "get_xrefs_from", "Get outgoing references from an address, including reference types.").select("direction", "from").parameters("address", "limit").required("address").readOnly();
         tool("xrefs", "get_callers", "List functions that directly call a named function.").select("direction", "to").parameters("function", "limit").required("function").readOnly();
-        tool("xrefs", "get_callees", "List functions directly called by a named function.").select("direction", "from").parameters("function", "limit").required("function").readOnly();
+        tool("xrefs", "get_callees", "List resolved callees and indirect call sites with instruction addresses. The limit covers both groups.").select("direction", "from").parameters("function", "limit").required("function").readOnly();
         tool("xrefs", "get_call_graph", "Get a recursive caller/callee graph for a function; direction defaults to both and depth defaults to 2 (maximum 5).").select("include_calls", true).parameters("function", "direction", "depth").required("function").readOnly();
 
         action("struct", "create", "create_structure", "Create a structure from a name/size or a C definition. Optional packing and category are supported.").parameters("name", "size", "packed", "category", "c_definition").oneOfParameters("name", "c_definition").mutation(false, false).longRunning(false);

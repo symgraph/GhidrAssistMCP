@@ -4,7 +4,7 @@ A powerful Ghidra extension that provides an MCP (Model Context Protocol) server
 
 ## Overview
 
-Version **3.1.0** adds batched pseudocode reads, native MCP progress, and Ghidra 12.2 compatibility. Clients should refresh their tool definitions after upgrading.
+Version **3.2.0** adds four read-only recovery tools, improves class and indirect call reporting, and fixes analysis scheduling across open programs. Clients should refresh their tool definitions after upgrading.
 
 GhidrAssistMCP bridges the gap between AI-powered analysis tools and Ghidra's comprehensive reverse engineering platform. By implementing the Model Context Protocol, this extension allows external AI assistants, automated analysis tools, and custom scripts to seamlessly interact with Ghidra's analysis capabilities.
 
@@ -12,7 +12,7 @@ GhidrAssistMCP bridges the gap between AI-powered analysis tools and Ghidra's co
 
 - **MCP Server Integration**: Full Model Context Protocol server implementation using official SDK
 - **Dual HTTP Transports**: Supports SSE and Streamable HTTP transports for maximum client compatibility
-- **103 Explicit Tools**: Discoverable operation names with precise input contracts and read/write annotations (96 enabled by default)
+- **107 Explicit Tools**: Discoverable operation names with precise input contracts and read/write annotations (100 enabled by default)
 - **6 MCP Resource Templates**: Program-specific data resources for program info, functions, strings, imports, exports, and segments
 - **7 MCP Prompts**: Pre-built analysis prompts for common reverse engineering tasks
 - **Result Caching**: Intelligent caching system to improve performance for repeated queries
@@ -47,7 +47,7 @@ Shameless self-promotion: [GhidrAssist](https://github.com/jtang613/GhidrAssist)
 
 1. **Download the latest release**:
    - Go to the [Releases page](https://github.com/jtang613/GhidrAssistMCP/releases)
-   - Download the `.zip` for your Ghidra version. The filename ends in the product version (e.g., `GhidrAssistMCP-3.1.0.zip`).
+   - Download the `.zip` for your Ghidra version. The filename ends in the product version (e.g., `GhidrAssistMCP-3.2.0.zip`).
 
 2. **Install the extension**:
    - In Ghidra: **File → Install Extensions → Add Extension**
@@ -106,7 +106,7 @@ supported Gradle release; use it instead of a system Gradle installation.
 
 The Configuration tab allows you to:
 
-- **View all public tools** (103 total)
+- **View all public tools** (107 total)
 - **Enable/disable individual tools** using checkboxes
 - **Save configuration** to persist across sessions
 - **Monitor tool status** in real-time
@@ -173,7 +173,7 @@ Disposable static-analysis labs may pass `tool_profile=agent_lab`. This enables 
 
 ## Available tools
 
-The public catalog contains 103 explicit tools, 96 enabled by default. [The modernization review](docs/modernization-review.md) maps every previous tool to its current name and explains the architecture and remaining improvements. Fetch `tools/list` for authoritative parameter schemas; clients should reconnect after upgrading.
+The public catalog contains 107 explicit tools, 100 enabled by default. [The modernization review](docs/modernization-review.md) maps every previous tool to its current name and explains the architecture and remaining improvements. Fetch `tools/list` for authoritative parameter schemas; clients should reconnect after upgrading.
 
 | Purpose | Representative tools |
 | --- | --- |
@@ -185,6 +185,7 @@ The public catalog contains 103 explicit tools, 96 enabled by default. [The mode
 | References | `get_xrefs_to`, `get_xrefs_from`, `get_callers`, `get_callees`, `get_call_graph` |
 | Comments | `get_comment`, `get_function_comment`, `list_function_comments`, `set_comment`, `set_function_comment`, `remove_comment` |
 | Variables and types | `list_function_variables`, `rename_local_variable`, `set_local_variable_type`, `set_function_prototype`, `list_data_types`, `get_data_type`, `set_data_type` |
+| Recovery previews | `inspect_dispatch_table`, `preview_structure`, `compare_function_signatures`, `search_string_fragments` |
 | Structures and classes | `create_structure`, `set_structure_field`, `infer_structure_from_variable`, `get_structure_field_xrefs`, `list_classes`, `get_class_info` |
 | Analysis | `list_analysis_options`, `set_analysis_options`, `analyze_program`, `get_analysis_status`, `cancel_analysis` |
 | Jobs | `list_tasks`, `get_task_status`, `cancel_task` |
@@ -251,7 +252,7 @@ Close the project after saving:
 {"method":"tools/call","params":{"name":"close_project","arguments":{"save":true}}}
 ```
 
-`close_project` defaults to `save=false` and `discard_changes=false`; it refuses unsaved changes unless one is explicitly enabled. These options are mutually exclusive. `discard_changes=true` permits losing unsaved changes. A save failure leaves the project open and reports any files already saved. Closing with no active project returns `already_closed`. Unsaved tool configuration and plugin data may need saving in Ghidra before a safe close, even with `save=true`; explicit discard permits dropping them. Running tool commands and busy project data prevent saving or closing, including closure with discard. When another MCP operation holds the project open, the busy response names it. To check the active project during other work, read the name and marker path in `list_project_files`. The server stays reachable while the project manager remains open, so a client can open the next project using the same connection.
+`close_project` defaults to `save=false` and `discard_changes=false`; it refuses unsaved changes unless one is explicitly enabled. These options are mutually exclusive. `discard_changes=true` permits losing unsaved changes. A save failure leaves the project open and reports any files already saved. Closing with no active project returns `already_closed`. To persist changed tool templates for future sessions, set both `save=true` and `save_tool_configurations=true`. The latter defaults to false. Conflicting changes to one template or unsaved plugin data may still require manual resolution in Ghidra. Running tool commands and busy project data prevent saving or closing, including closure with discard. When another MCP operation holds the project open, the busy response names it. To check the active project during other work, read the name and marker path in `list_project_files`. The server stays reachable while the project manager remains open, so a client can open the next project using the same connection.
 
 ### Reading pseudocode and function identity
 
@@ -259,7 +260,22 @@ Close the project after saving:
 {"method":"tools/call","params":{"name":"get_pseudocode","arguments":{"function":"main","program_name":"/binaries/example"}}}
 ```
 
-Use `get_disassembly` with the same arguments for assembly. `get_function_hash` computes SHA-256 over the function's body bytes; `get_function_byte_pattern` preserves the previous masked-prefix representation. `get_function_prototype` returns the declaration and calling convention.
+Use `get_disassembly` with the same arguments for assembly. `get_function_hash` computes SHA-256 over the function's body bytes; `get_function_byte_pattern` preserves the previous masked-prefix representation. `get_function_prototype` returns the stored declaration, calling convention and signature source. A `DEFAULT` signature can report zero parameters even when the decompiler recovers arguments. Compare `list_function_variables` and `get_pseudocode`.
+
+`get_class_info` accepts a qualified class name and reports known structure fields, methods and resolved table slots. Offsets are relative to the first callable slot. `get_callees` lists indirect call sites separately from known functions. See the [recovery corpus and findings](tests/recovery/README.md) for test programs, limits and repeatable checks.
+
+### Read-only recovery tools
+
+All four tools accept an optional `program_name` and return JSON in `structuredContent`. Use the exact project path when multiple programs are open. The examples below use the [billing fixtures](tests/recovery/README.md). Rebuilds can change addresses.
+
+| Tool | Example arguments | Reading the result |
+| --- | --- | --- |
+| `inspect_dispatch_table` | `{"program_name":"/cpp-moderate","address":"0x4013b0","abi":"itanium"}` | Each slot includes its header-relative byte offset, address, target and resolution status. Use `call_site` alone to trace a computed call, or supply both to compare a candidate with the observed displacement. |
+| `preview_structure` | `{"function":"quote_meter","variable_name":"m","structure_name":"MeterPreview"}` | Review access evidence, conflicting widths and index scales. Edit the proposed name and size for `create_structure`, then review individual `proposal.fields` entries for `set_structure_field`. |
+| `compare_function_signatures` | `{"function":"main.totalLedger","max_callers":4}` | Compare database and decompiler parameters with direct caller evidence. To preview changes, pass `renames` mapping returned keys to proposed names. Keys include the function entry, parameter index and storage. |
+| `search_string_fragments` | `{"text":"meter.rs","encoding":"UTF-8","limit":20}` | Check the containing object and `fragment_offset` from each reference target to the match. Length candidates are hints. |
+
+These tools leave the database unchanged. Applying types, creating a missing function or renaming a variable requires a separate edit call.
 
 For grouped reads, `get_pseudocode_batch` accepts a nonempty list of function names, qualified names, or addresses in one program and shares one configured decompiler session:
 

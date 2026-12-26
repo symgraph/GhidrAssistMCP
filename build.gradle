@@ -48,7 +48,7 @@ task distributeExtension {
 //----------------------END "DO NOT MODIFY" SECTION-------------------------------
 
 // Product release version; extension.properties retains Ghidra's compatibility version.
-version = '3.1.0'
+version = '3.2.0'
 tasks.withType(Jar).configureEach {
     manifest {
         attributes 'Implementation-Title': project.name,
@@ -102,6 +102,7 @@ tasks.named('buildExtension', Zip) {
     exclude '**/*-unshaded.jar'
     // Local analysis state and editor preferences are never extension assets.
     exclude '.claude/**', 'lucene/**', 'ghidrassist_*.db*'
+    exclude 'tests/recovery/bin/**', 'tests/recovery/**/__pycache__/**'
     // Unused language-provider scaffolding from the extension template.
     exclude 'data/languages/skel.*', 'data/buildLanguage.xml', 'data/sleighArgs.txt'
     from(tasks.named('shadowJar')) {
@@ -141,6 +142,10 @@ configurations.isolatedRuntime.dependencies.addAll(
 
 tasks.named('test') {
     useJUnitPlatform()
+    // The optional read-only fixture test consumes a locally analyzed Ghidra project.
+    def recoveryDir = providers.environmentVariable('GHIDRASSIST_RECOVERY_DIR').orElse('')
+    inputs.property('recoveryDir', recoveryDir)
+    outputs.upToDateWhen { recoveryDir.get().isBlank() }
     inputs.property('projectSwitchGuiEnabled', providers.environmentVariable('GHIDRASSIST_TEST_DISPLAY')
         .map { !it.isBlank() }.orElse(false))
     systemProperty 'mcp.testGhidraInstallDir', file(ghidraInstallDir).canonicalPath

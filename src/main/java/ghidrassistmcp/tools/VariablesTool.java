@@ -4,6 +4,8 @@
  */
 package ghidrassistmcp.tools;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -160,43 +162,35 @@ public class VariablesTool implements McpTool {
             StringBuilder sb = new StringBuilder();
             sb.append("Variables in function: ").append(functionName).append("\n\n");
 
-            // Parameters
+            List<HighSymbol> parameters = new ArrayList<>();
+            List<HighSymbol> locals = new ArrayList<>();
+            hf.getLocalSymbolMap().getSymbols().forEachRemaining(symbol ->
+                (symbol.isParameter() ? parameters : locals).add(symbol));
+            parameters.sort(Comparator.comparingInt(HighSymbol::getCategoryIndex));
             sb.append("## Parameters\n");
-            int paramCount = 0;
-            Iterator<HighSymbol> symbols = hf.getLocalSymbolMap().getSymbols();
-            while (symbols.hasNext()) {
-                HighSymbol sym = symbols.next();
-                if (sym.isParameter()) {
-                    HighVariable hv = sym.getHighVariable();
-                    String typeName = hv != null && hv.getDataType() != null ? hv.getDataType().getName() : "unknown";
-                    sb.append("  - ").append(typeName).append(" ").append(sym.getName())
-                      .append(" (param ").append(sym.getCategoryIndex()).append(")\n");
-                    paramCount++;
-                }
+            for (HighSymbol symbol : parameters) {
+                sb.append("  - ").append(typeName(symbol)).append(" ").append(symbol.getName())
+                  .append(" (param ").append(symbol.getCategoryIndex()).append(")\n");
             }
-            if (paramCount == 0) sb.append("  (none)\n");
+            if (parameters.isEmpty()) sb.append("  (none)\n");
 
-            // Locals
             sb.append("\n## Local Variables\n");
-            int localCount = 0;
-            symbols = hf.getLocalSymbolMap().getSymbols();
-            while (symbols.hasNext()) {
-                HighSymbol sym = symbols.next();
-                if (!sym.isParameter()) {
-                    HighVariable hv = sym.getHighVariable();
-                    String typeName = hv != null && hv.getDataType() != null ? hv.getDataType().getName() : "unknown";
-                    sb.append("  - ").append(typeName).append(" ").append(sym.getName());
-                    if (sym.getStorage() != null) {
-                        sb.append(" (").append(sym.getStorage()).append(")");
-                    }
-                    sb.append("\n");
-                    localCount++;
-                }
+            for (HighSymbol symbol : locals) {
+                sb.append("  - ").append(typeName(symbol)).append(" ").append(symbol.getName());
+                if (symbol.getStorage() != null) sb.append(" (").append(symbol.getStorage()).append(")");
+                sb.append("\n");
             }
-            if (localCount == 0) sb.append("  (none)\n");
+            if (locals.isEmpty()) sb.append("  (none)\n");
 
             return result(sb.toString());
         }
+    }
+
+    private static String typeName(HighSymbol symbol) {
+        HighVariable variable = symbol.getHighVariable();
+        DataType type = variable == null ? null : variable.getDataType();
+        if (type == null) type = symbol.getDataType();
+        return type == null ? "unknown" : type.getName();
     }
 
     private McpSchema.CallToolResult executeRename(Map<String, Object> arguments, Program program) {

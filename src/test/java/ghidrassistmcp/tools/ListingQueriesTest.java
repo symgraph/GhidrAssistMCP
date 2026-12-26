@@ -10,8 +10,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import ghidra.GhidraApplicationLayout;
+import ghidra.base.project.GhidraProject;
 import ghidra.app.services.AbstractAnalyzer;
 import ghidra.app.services.AnalyzerType;
 import ghidra.app.util.importer.MessageLog;
@@ -63,6 +65,97 @@ class ListingQueriesTest {
             "offset", 1, "limit", 1), program);
         assertTrue(text(page).contains("- x::Widget\n"));
         assertTrue(text(page).contains("Showing 1 of 2"));
+    }
+
+    @Test void readsItaniumSlotsInOrderAndStopsBeforeAdjacentTable() throws Exception {
+        builder.createClassNamespace("Widget", "x", SourceType.USER_DEFINED);
+        builder.createLabel("1004", "vtable", "x::Widget");
+        builder.setBytes("1004", "00 00 00 00 00 10 00 00 30 10 00 00 31 10 00 00");
+        builder.applyDataType("1004", DWordDataType.dataType);
+        builder.setBytes("1014", "00 00 00 00 00 10 00 00 32 10 00 00");
+        builder.setBytes("1030", "c3 c3 c3", true);
+        builder.createFunction("1030");
+        builder.createFunction("1031");
+        builder.createFunction("1032");
+        long revision = program.getModificationNumber();
+        var answer = new ClassTool().execute(Map.of("action", "get_info", "class_name", "x::Widget"), program);
+        String output = text(answer);
+        assertTrue(output.contains("Virtual Functions (2)"), output);
+        assertTrue(output.contains("vtable[0] [vtable+0x0] @ 0000100c -> FUN_00001030"), output);
+        assertTrue(output.contains("vtable[1] [vtable+0x4] @ 00001010 -> FUN_00001031"), output);
+        assertFalse(output.contains("FUN_00001032"));
+        assertEquals(revision, program.getModificationNumber());
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "GHIDRASSIST_RECOVERY_DIR", matches = ".+")
+    void readsSavedCppFixtureWithBothAdjacentVtables() throws Exception {
+        ghidra.util.classfinder.ClassSearcher.search(TaskMonitor.DUMMY);
+        ghidra.framework.protocol.ghidra.Handler.registerHandler();
+        var project = GhidraProject.openProject(System.getenv("GHIDRASSIST_RECOVERY_DIR"), "cpp_lab");
+        try {
+            Program cpp = project.openProgram("/", "cpp-moderate", true);
+            Program stripped = project.openProgram("/", "cpp-moderate-stripped", true);
+            String address = FunctionLookup.findByName(cpp, "billing::quote_tariff").getEntryPoint().toString();
+            var prototype = new GetFunctionPrototypeTool();
+            assertTrue(text(prototype.execute(Map.of("function", address), stripped)).contains("DEFAULT"));
+            assertFalse(text(prototype.execute(Map.of("function", address), cpp)).contains("warning"));
+            var variables = new VariablesTool(new ghidrassistmcp.decompiler.DecompilerService(p -> null));
+            String parameters = text(variables.execute(Map.of("action", "list", "function_name", address), cpp));
+            assertTrue(parameters.contains("plan (param 0)"), parameters);
+            assertTrue(parameters.indexOf("plan (param 0)") < parameters.indexOf("units (param 1)"), parameters);
+            String calls = text(new XrefsTool().execute(
+                Map.of("function", "billing::quote_tariff", "direction", "from"), cpp));
+            assertTrue(calls.contains("Indirect call sites"), calls);
+            assertTrue(calls.contains("printf"), calls);
+            for (String name : new String[] { "Linear", "Tiered" }) {
+                var answer = new ClassTool().execute(
+                    Map.of("action", "get_info", "class_name", "billing::" + name), cpp);
+                String output = text(answer);
+                assertTrue(output.contains("Virtual Functions (4)"), output);
+                assertTrue(output.contains("vtable[0] [vtable+0x0]"), output);
+                assertTrue(output.contains("vtable[1] [vtable+0x8]"), output);
+                assertTrue(output.contains("-> billing::" + name + "::charge"), output);
+                assertTrue(output.contains("-> billing::" + name + "::label"), output);
+                assertTrue(output.contains("constructor"), output);
+                assertTrue(output.contains(name.equals("Linear") ? " rate" : " limit"), output);
+                assertFalse(output.contains(name.equals("Linear") ? "Tiered" : "Linear"), output);
+            }
+        } finally {
+            project.close();
+        }
+    }
+
+    @Test void rejectsMissingOrAmbiguousClasses() throws Exception {
+        var tool = new ClassTool();
+        var request = Map.<String, Object>of("action", "get_info", "class_name", "Widget");
+        assertTrue(tool.execute(request, program).isError());
+        builder.createClassNamespace("Widget", "x", SourceType.USER_DEFINED);
+        builder.createClassNamespace("Widget", "y", SourceType.USER_DEFINED);
+        assertTrue(tool.execute(request, program).isError());
+        assertTrue(text(tool.execute(request, program)).contains("x::Widget"));
+    }
+
+    @Test void indirectDispatchReportsSitesWithoutInventingCalleesAndHonorsLimit() throws Exception {
+        builder.setBytes("1030", "ff d0 ff 50 04 c3", true);
+        builder.createFunction("1030");
+        var tool = new XrefsTool();
+        String sites = text(tool.execute(Map.of("function", "0x1030", "direction", "from"), program));
+        assertTrue(sites.contains("Indirect call sites"), sites);
+        assertTrue(sites.contains("00001030  CALL"), sites);
+        assertTrue(sites.contains("00001032  CALL"), sites);
+        assertFalse(sites.contains("No called functions"));
+        String page = text(tool.execute(Map.of("function", "0x1030", "direction", "from", "limit", 1), program));
+        assertFalse(page.contains("00001032"), page);
+        assertTrue(page.contains("limited to 1"), page);
+    }
+
+    @Test void marksDefaultSignaturesAsUncertain() throws Exception {
+        builder.setBytes("1030", "c3", true);
+        builder.createFunction("1030");
+        var answer = new GetFunctionPrototypeTool().execute(Map.of("function", "0x1030"), program);
+        assertTrue(text(answer).contains("DEFAULT"), text(answer));
+        assertTrue(text(answer).contains("list_function_variables"), text(answer));
     }
 
     @Test void listingAndAddressLookupPreserveQualifiedLabelsAndInteriorAddresses() {

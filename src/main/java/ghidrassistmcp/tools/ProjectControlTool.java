@@ -58,7 +58,7 @@ public final class ProjectControlTool implements McpTool {
             case CREATE -> "Create and activate a local Ghidra project in an existing absolute parent directory. name is a project stem without .gpr/.rep. Existing projects are never overwritten; close the active project first.";
             case OPEN -> "Open a local Ghidra project by its absolute .gpr marker path. restore_state defaults to false. Set save_current=true to save and close a different active project first. Reopening the active project returns already_open.";
             case SAVE -> "Save changed open project files and the active project's session state. Reports saved_files. Fails while tools are running commands or files are busy, read-only, or cannot be saved; requires Ghidra's project manager, but no CodeBrowser.";
-            case CLOSE -> "Close the active Ghidra project and its tools while keeping MCP reachable in the project manager. Unsaved changes require save=true or discard_changes=true; both default to false and are mutually exclusive. Unsaved tool configuration or plugin data may need saving in Ghidra first. Running commands or busy files prevent closure even with discard. Closing with no active project succeeds.";
+            case CLOSE -> "Close the active Ghidra project and its tools while keeping MCP reachable in the project manager. Unsaved changes require save=true or discard_changes=true; both default to false and are mutually exclusive. With save=true, opt into save_tool_configurations=true to update changed tool templates. Plugin data may still need saving in Ghidra. Running commands or busy files prevent closure even with discard. Closing with no active project succeeds.";
         };
     }
 
@@ -80,6 +80,8 @@ public final class ProjectControlTool implements McpTool {
             case CLOSE -> Map.of(
                 "save", Map.of("type", "boolean", "default", false,
                     "description", "Save changed project files and session state before closing"),
+                "save_tool_configurations", Map.of("type", "boolean", "default", false,
+                    "description", "Save changed tool templates for future sessions. Requires save=true."),
                 "discard_changes", Map.of("type", "boolean", "default", false,
                     "description", "Explicitly discard unsaved changes when closing; cannot be combined with save"));
         };
@@ -112,7 +114,7 @@ public final class ProjectControlTool implements McpTool {
             }
             // Validate before resolving the application controller, including in direct Java calls.
             String location = null, name = null;
-            boolean restoreState = false, saveCurrent = false, save = false, discardChanges = false;
+            boolean saveTools = false, restoreState = false, saveCurrent = false, save = false, discardChanges = false;
             switch (operation) {
                 case CREATE -> {
                     Path directory = absolutePath(requiredString(arguments, "location"), "location");
@@ -137,6 +139,8 @@ public final class ProjectControlTool implements McpTool {
                 case SAVE -> { }
                 case CLOSE -> {
                     save = booleanArgument(arguments, "save");
+                    saveTools = booleanArgument(arguments, "save_tool_configurations");
+                    if (saveTools && !save) throw new IllegalArgumentException("save_tool_configurations requires save=true");
                     discardChanges = booleanArgument(arguments, "discard_changes");
                     if (save && discardChanges) throw new IllegalArgumentException("save and discard_changes are mutually exclusive");
                 }
@@ -146,7 +150,7 @@ public final class ProjectControlTool implements McpTool {
                 case CREATE -> controller.createProject(location, name);
                 case OPEN -> controller.openProject(location, name, restoreState, saveCurrent);
                 case SAVE -> controller.saveProject();
-                case CLOSE -> controller.closeProject(save, discardChanges);
+                case CLOSE -> controller.closeProject(save, discardChanges, saveTools);
             };
             if (result == null || !(result.get("status") instanceof String)) {
                 throw new IllegalStateException("Project controller returned no operation status");

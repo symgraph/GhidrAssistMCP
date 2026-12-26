@@ -273,7 +273,21 @@ class GhidraProjectControllerTest {
         assertEquals("already_closed", controller.closeProject(false, false).get("status"));
     }
 
-    @Test void unsavedToolConfigAndPluginDataRequireExplicitDiscardEvenWithSave() throws Exception {
+    @Test void savingToolTemplatesOnCloseRequiresSeparateOptIn() throws Exception {
+        FakeHost host = new FakeHost();
+        FakeProject project = host.activate("settings");
+        GhidraProjectController controller = new GhidraProjectController(host);
+        host.configDirty = true;
+        assertThrows(IllegalArgumentException.class, () -> controller.closeProject(false, false, true));
+        assertThrows(IllegalStateException.class, () -> controller.closeProject(true, false));
+        assertTrue(host.configDirty);
+        assertFalse(project.closed);
+        assertEquals("closed", controller.closeProject(true, false, true).get("status"));
+        assertFalse(host.configDirty);
+        assertTrue(project.closed);
+    }
+
+    @Test void unsavedToolConfigAndPluginDataStillBlockOrdinarySaveAndClose() throws Exception {
         FakeHost host = new FakeHost();
         FakeProject project = host.activate("plugins");
         FakeFile file = project.file("/dirty", true);

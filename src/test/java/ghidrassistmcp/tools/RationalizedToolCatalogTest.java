@@ -14,9 +14,16 @@ class RationalizedToolCatalogTest {
         try {
             var all = backend.getAllTools();
             var available = backend.getAvailableTools();
-            assertEquals(103, all.size());
-            assertEquals(96, available.size());
-            assertEquals(103, all.stream().map(McpSchema.Tool::name).distinct().count());
+            assertEquals(107, all.size());
+            assertEquals(100, available.size());
+            for (String name : Set.of("preview_structure", "compare_function_signatures",
+                    "search_string_fragments", "inspect_dispatch_table")) {
+                var tool = available.stream().filter(t -> t.name().equals(name)).findFirst().orElseThrow();
+                assertTrue(tool.annotations().readOnlyHint());
+                assertTrue(tool.annotations().idempotentHint());
+                assertNotNull(tool.outputSchema());
+            }
+            assertEquals(107, all.stream().map(McpSchema.Tool::name).distinct().count());
             Map<String, McpSchema.Tool> tools = available.stream().collect(Collectors.toMap(McpSchema.Tool::name, t -> t));
             Set<String> hidden = Set.of("get_code", "types", "struct", "comments", "variables", "xrefs", "classes", "bookmarks", "analysis_options", "analysis_control", "project_files", "scripts", "get_function_signature");
             assertTrue(tools.keySet().stream().noneMatch(hidden::contains));
@@ -58,7 +65,7 @@ class RationalizedToolCatalogTest {
             assertEquals(Set.of("location", "name"), Set.copyOf((java.util.List<?>) tools.get("create_project").inputSchema().get("required")));
             assertEquals(Set.of("path"), Set.copyOf((java.util.List<?>) tools.get("open_project").inputSchema().get("required")));
             assertEquals(Map.of(), tools.get("save_project").inputSchema().get("properties"));
-            assertEquals(Set.of("save", "discard_changes"), ((Map<?, ?>) tools.get("close_project").inputSchema().get("properties")).keySet());
+            assertEquals(Set.of("save", "discard_changes", "save_tool_configurations"), ((Map<?, ?>) tools.get("close_project").inputSchema().get("properties")).keySet());
             for (McpSchema.Tool tool : all) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> properties = (Map<String, Object>) tool.inputSchema().get("properties");

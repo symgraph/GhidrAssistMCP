@@ -67,8 +67,10 @@ class ProjectControlToolTest {
         assertSuccess(close, close.execute(Map.of(), null));
         assertSuccess(close, close.execute(Map.of("save", true), null));
         assertSuccess(close, close.execute(Map.of("discard_changes", true), null));
-        assertEquals(List.of(List.of("save"), List.of("close", false, false),
-            List.of("close", true, false), List.of("close", false, true)), fixture.calls);
+        assertSuccess(close, close.execute(Map.of("save", true, "save_tool_configurations", true), null));
+        assertEquals(List.of(List.of("save"), List.of("close", false, false, false),
+            List.of("close", true, false, false), List.of("close", false, true, false),
+            List.of("close", true, false, true)), fixture.calls);
     }
 
     @Test void invalidCreateArgumentsNeverResolveControllerOrDispatch() {
@@ -103,6 +105,8 @@ class ProjectControlToolTest {
         assertError(open.execute(Map.of("path", marker.toString(), "restore_state", "true"), null));
         ProjectControlTool close = new ProjectControlTool(Operation.CLOSE, supplier);
         assertError(close.execute(Map.of("save", true, "discard_changes", true), null));
+        assertError(close.execute(Map.of("save_tool_configurations", true), null));
+        assertError(close.execute(Map.of("save_tool_configurations", true, "discard_changes", true), null));
         assertError(close.execute(Map.of("save", 1), null));
         assertError(close.execute(Map.of("discard_changes", "false"), null));
         assertError(close.execute(Map.of("program_name", "other"), null));
@@ -130,7 +134,7 @@ class ProjectControlToolTest {
 
     @Test void idempotentControllerStatusesArePreservedInStructuredResults() {
         Controller fixture = new Controller() {
-            @Override public Map<String, Object> closeProject(boolean save, boolean discardChanges) {
+            @Override public Map<String, Object> closeProject(boolean save, boolean discardChanges, boolean saveTools) {
                 return Map.of("status", "already_closed", "name", "", "location", "", "project_path", "");
             }
         };
@@ -173,8 +177,8 @@ class ProjectControlToolTest {
             calls.add(List.of("save"));
             return Map.of("status", "saved", "name", "example", "location", "/projects", "project_path", "/projects/example.gpr", "saved_files", 2);
         }
-        @Override public Map<String, Object> closeProject(boolean save, boolean discardChanges) throws Exception {
-            calls.add(List.of("close", save, discardChanges));
+        @Override public Map<String, Object> closeProject(boolean save, boolean discardChanges, boolean saveTools) throws Exception {
+            calls.add(List.of("close", save, discardChanges, saveTools));
             return Map.of("status", "closed", "location", "/projects", "name", "example",
                 "project_path", "/projects/example.gpr", "saved_files", save ? 2 : 0, "discarded_changes", discardChanges);
         }

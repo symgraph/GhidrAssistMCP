@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.swing.KeyStroke;
 
+import ghidra.app.plugin.core.analysis.AnalysisBackgroundCommand;
 import ghidra.app.plugin.core.analysis.AutoAnalysisManager;
 import ghidra.app.plugin.core.analysis.AutoAnalysisManagerListener;
 import ghidra.framework.options.ActionTrigger;
@@ -195,7 +196,15 @@ final class AnalysisUtils {
                     manager.initializeOptions();
                     manager.reAnalyzeAll(restrictSet);
                 }
-                manager.startAnalysis(activeMonitor);
+                if (transaction != null) {
+                    manager.startAnalysis(activeMonitor);
+                } else {
+                    // A CodeBrowser can still be finishing work on a different program.
+                    // Ghidra 12.2 can queue a follow-on for this program behind that task,
+                    // which drains only its own program's queue. Give this program a main
+                    // task so its queued analysis and wait worker always have a consumer.
+                    analysisTool.executeBackgroundCommand(new AnalysisBackgroundCommand(manager, false), program);
+                }
                 activeMonitor.setMessage("Waiting for analysis");
                 manager.waitForAnalysis(null, activeMonitor);
             } finally {
