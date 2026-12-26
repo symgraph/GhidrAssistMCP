@@ -805,7 +805,7 @@ public class GhidrAssistMCPBackend implements McpBackend {
     
     @Override
     public McpSchema.Implementation getServerInfo() {
-        return new McpSchema.Implementation("ghidrassistmcp", "3.3.0");
+        return new McpSchema.Implementation("ghidrassistmcp", "3.4.0");
     }
     
     @Override

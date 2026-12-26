@@ -4,6 +4,7 @@ import itertools
 import json
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -18,18 +19,36 @@ class Client:
         self.session = requests.Session()
         self.session.trust_env = False
         self.session.headers["Accept"] = "application/json, text/event-stream"
+        self.modern = urlsplit(url).path == "/mcp-modern"
+        if self.modern:
+            discovery = self.rpc("server/discover")
+            if "2026-07-28" not in discovery["supportedVersions"]:
+                raise RuntimeError("Modern MCP revision unavailable")
+            return
         hello = self.rpc("initialize", protocolVersion="2025-11-25", capabilities={},
                          clientInfo={"name": "recovery-tests", "version": "1"})
         self.session.headers["MCP-Protocol-Version"] = hello["protocolVersion"]
         self.rpc("notifications/initialized")
 
     def rpc(self, method, **params):
+        headers = {}
+        if self.modern:
+            params.setdefault("_meta", {}).update({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {"name": "recovery-tests", "version": "1"},
+            })
+            headers = {"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method}
+            if method in ("tools/call", "prompts/get"):
+                headers["Mcp-Name"] = params["name"]
+            elif method == "resources/read":
+                headers["Mcp-Name"] = params["uri"]
         body = dict(jsonrpc="2.0", method=method, params=params)
         if not method.startswith("notifications/"):
             body["id"] = next(self.ids)
-        with self.session.post(self.url, json=body, stream=True, timeout=600) as response:
+        with self.session.post(self.url, json=body, headers=headers, stream=True, timeout=600) as response:
             response.raise_for_status()
-            if "Mcp-Session-Id" in response.headers:
+            if not self.modern and "Mcp-Session-Id" in response.headers:
                 self.session.headers["Mcp-Session-Id"] = response.headers["Mcp-Session-Id"]
             if "id" not in body:
                 return

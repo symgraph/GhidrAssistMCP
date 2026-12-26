@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -41,14 +42,14 @@ import ghidra.program.model.symbol.SymbolTable;
 import ghidra.util.task.TaskMonitor;
 import io.modelcontextprotocol.spec.McpSchema;
 
-/** SDK-native progress over both HTTP transports, without opening a Ghidra database. */
+/** SDK-native progress over all HTTP transports, without opening a Ghidra database. */
 @Timeout(40)
 class NativeProgressIntegrationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int STEPS = 3;
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
 
-    enum Transport { STREAMABLE_HTTP, LEGACY_SSE }
+    enum Transport { STREAMABLE_HTTP, LEGACY_SSE, MODERN }
 
     @ParameterizedTest
     @EnumSource(Transport.class)
@@ -257,6 +258,24 @@ class NativeProgressIntegrationTest {
         int start = text.indexOf('{');
         assertTrue(start >= 0, "Missing complete JSON rename report: " + text);
         return JSON.readTree(text.substring(start));
+    }
+
+    @Test
+    void modernDisconnectKeepsLeaseUntilNativeWorkFinishes() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            Run run = fixture.run("disconnect");
+            try (WireClient wire = fixture.connect(Transport.MODERN)) {
+                wire.call("disconnect", "monitored_probe", run.name, "disconnect-token");
+                await(run.entered, "Monitored operation did not start");
+                wire.awaitProgress("disconnect-token", 0);
+            }
+            assertEquals(1, fixture.activeConsumers());
+            run.release.countDown();
+            await(run.closed, "Disconnected native operation failed to close");
+            awaitReleased(fixture, 1);
+            assertEquals(1, run.closes.get());
+            assertFalse(Boolean.TRUE.equals(fixture.backend.callTool("transition_probe", Map.of()).isError()));
+        }
     }
 
     private static void assertFullResult(JsonNode response, String name) {
@@ -488,6 +507,10 @@ class NativeProgressIntegrationTest {
 
         WireClient(URI origin, Transport transport) throws Exception {
             this.transport = transport;
+            if (transport == Transport.MODERN) {
+                endpoint = origin.resolve("/mcp-modern");
+                return;
+            }
             if (transport == Transport.LEGACY_SSE) {
                 HttpResponse<InputStream> connected = client.send(HttpRequest.newBuilder(origin.resolve("/sse"))
                     .timeout(TIMEOUT).header("Accept", "text/event-stream").GET().build(),
@@ -514,11 +537,14 @@ class NativeProgressIntegrationTest {
             params.put("name", tool);
             params.put("arguments", arguments);
             if (token != null) params.put("_meta", Map.of("progressToken", token));
-            send(message("tools/call", id, params));
+            send(transport == Transport.MODERN
+                ? ModernMcpRequests.message(id, "tools/call", params) : message("tools/call", id, params));
         }
         void fence(String id) throws Exception {
-            send(message("ping", id, Map.of()));
-            response(id);
+            if (transport != Transport.MODERN) {
+                send(message("ping", id, Map.of()));
+                response(id);
+            }
             // An SSE response can precede its POST's HTTP acknowledgement. Join
             // the acknowledgements too, including any status/transport failures.
             CompletableFuture.allOf(requests.toArray(CompletableFuture[]::new))
@@ -560,7 +586,10 @@ class NativeProgressIntegrationTest {
             message.put("params", params);
             return message;
         }
-        private HttpRequest request(Map<String, ?> message) throws Exception {
+        private HttpRequest request(Map<String, Object> message) throws Exception {
+            if (transport == Transport.MODERN) {
+                return ModernMcpRequests.request(endpoint, message, Duration.ofSeconds(30));
+            }
             HttpRequest.Builder request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(30))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json, text/event-stream")
@@ -576,7 +605,7 @@ class NativeProgressIntegrationTest {
                 HttpResponse.BodyHandlers.ofString());
             assertTrue(accepted.statusCode() == 200 || accepted.statusCode() == 202, accepted.body());
         }
-        private void send(Map<String, ?> message) throws Exception {
+        private void send(Map<String, Object> message) throws Exception {
             if (transport == Transport.LEGACY_SSE) {
                 // A foreground tool can keep this POST open while progress flows
                 // on the separate SSE connection. Do not block the latch owner.
@@ -590,23 +619,23 @@ class NativeProgressIntegrationTest {
                 return;
             }
             CompletableFuture<Void> pending = client.sendAsync(request(message), HttpResponse.BodyHandlers.ofInputStream())
-                .thenAccept(response -> {
+                .thenAcceptAsync(response -> {
                     if (response.statusCode() != 200) {
                         readerError = new AssertionError("Unexpected HTTP status: " + response.statusCode());
                         return;
                     }
                     response.headers().firstValue("Mcp-Session-Id").ifPresent(value -> session = value);
                     streams.add(response.body());
-                    readers.execute(() -> {
-                        BufferedReader reader = new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8));
+                    try (var reader = new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
                         if (response.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream")) {
                             pump(reader);
                         } else {
-                            try { record(JSON.readTree(reader)); }
-                            catch (Exception failure) { readerError = failure; }
+                            record(JSON.readTree(reader));
                         }
-                    });
-                }).exceptionally(failure -> { readerError = failure; return null; });
+                    } catch (Exception failure) {
+                        readerError = failure;
+                    }
+                }, readers).exceptionally(failure -> { readerError = failure; return null; });
             requests.add(pending);
         }
         private void pump(BufferedReader reader) {
@@ -626,6 +655,10 @@ class NativeProgressIntegrationTest {
             return data.isEmpty() ? null : data.toString();
         }
         private void record(JsonNode message) {
+            if (transport == Transport.MODERN && message != null && message.has("result")) {
+                ((com.fasterxml.jackson.databind.node.ObjectNode) message).set("result",
+                    ModernMcpRequests.withoutProtocolFields(message.path("result")));
+            }
             if (message != null) { messages.add(message); arrivals.offer(message); }
         }
         @Override public void close() throws Exception {

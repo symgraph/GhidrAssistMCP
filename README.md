@@ -4,14 +4,14 @@ A powerful Ghidra extension that provides an MCP (Model Context Protocol) server
 
 ## Overview
 
-Version **3.3.0** adds program saves, headless session completion, listing clearance with previews, bounded read responses and configurable AI provenance. Both disassembly readers now retain architecture-specific punctuation. Clients should refresh their tool definitions after upgrading.
+Version **3.4.0** adds a stateless MCP endpoint at `/mcp-modern` using Java SDK 2.2.1. Existing clients can keep their current URLs. New integrations should use the [modern protocol](#mcp-protocol-support) when supported. Retiring the older endpoints is a priority for 4.0.0.
 
 GhidrAssistMCP bridges the gap between AI-powered analysis tools and Ghidra's comprehensive reverse engineering platform. By implementing the Model Context Protocol, this extension allows external AI assistants, automated analysis tools, and custom scripts to seamlessly interact with Ghidra's analysis capabilities.
 
 ### Key Features
 
 - **MCP Server Integration**: Full Model Context Protocol server implementation using official SDK
-- **Dual HTTP Transports**: Supports SSE and Streamable HTTP transports for maximum client compatibility
+- **Dual protocol support** for modern stateless HTTP, classic Streamable HTTP and legacy SSE
 - **109 Explicit Tools**: Discoverable operation names with precise input contracts and read/write annotations (102 enabled by default)
 - **6 MCP Resource Templates**: Program-specific data resources for program info, functions, strings, imports, exports, and segments
 - **7 MCP Prompts**: Pre-built analysis prompts for common reverse engineering tasks
@@ -47,7 +47,7 @@ Shameless self-promotion: [GhidrAssist](https://github.com/jtang613/GhidrAssist)
 
 1. **Download the latest release**:
    - Go to the [Releases page](https://github.com/jtang613/GhidrAssistMCP/releases)
-   - Download the `.zip` for your Ghidra version. The filename ends in the product version (e.g., `GhidrAssistMCP-3.3.0.zip`).
+   - Download the `.zip` for your Ghidra version. The filename ends in the product version (e.g., `GhidrAssistMCP-3.4.0.zip`).
 
 2. **Install the extension**:
    - In Ghidra: **File → Install Extensions → Add Extension**
@@ -162,9 +162,10 @@ To keep a headless MCP session open after analysis completes, run the server as 
 MCP clients can connect to:
 
 ```text
-SSE:             http://127.0.0.1:8080/sse
-SSE messages:    http://127.0.0.1:8080/message
-Streamable HTTP: http://127.0.0.1:8080/mcp
+Modern HTTP      http://127.0.0.1:8080/mcp-modern
+Classic HTTP     http://127.0.0.1:8080/mcp
+Legacy SSE       http://127.0.0.1:8080/sse
+SSE messages     http://127.0.0.1:8080/message
 ```
 
 The headless MCP server runs inside the `analyzeHeadless` JVM and uses the loaded `currentProgram`. The server holds a program consumer while it is running so MCP requests do not race against program database closure. Use `wait=true` when you want `analyzeHeadless` to stay open for interactive MCP clients. A harness can also pass `completion_file=/workspace/control/session.complete`; creating that file closes the MCP server cleanly and lets Ghidra save and exit normally.
@@ -360,9 +361,17 @@ The module initializer attaches the project-manager application plugin, includin
 
 ## MCP protocol support
 
-The extension uses Java SDK 2.0.1. Streamable HTTP at `http://localhost:8080/mcp` supports protocol `2025-11-25` and is the preferred endpoint. Legacy SSE at `/sse` and messages at `/message` use protocol `2024-11-05`. Tool availability changes are delivered without restarting the transport, and resource URI patterns are registered as resource templates.
+Choose the endpoint that matches your client. All routes share one server, program selection, tool settings, jobs and write safeguards. Changes to enabled tools take effect without restarting Ghidra.
 
-The latest MCP revision is `2026-07-28`; full support depends on the Java SDK's next major line. See the [official SDK roadmap](https://github.com/modelcontextprotocol/java-sdk/blob/main/ROADMAP.md). The implementation and follow-up plan are detailed in [the review](docs/modernization-review.md).
+| Client behavior | Endpoint | Protocol |
+| --- | --- | --- |
+| Sends per-request metadata, optionally calls `server/discover` | `/mcp-modern` | `2026-07-28` |
+| Sends `initialize` over Streamable HTTP | `/mcp` | Negotiates up to `2025-11-25` |
+| Opens an SSE connection before posting messages | `/sse` and `/message` | `2024-11-05` |
+
+The [modern endpoint](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) handles self-contained POST requests. Use a compatible client to supply protocol version, client capabilities and identity in `params._meta` and mirror the required values in headers. It does not use `initialize` or issue session IDs. Clients can use `subscriptions/listen` for tool catalog changes. Progress can still stream on the response to a tool call. Disconnecting does not roll back a running synchronous operation.
+
+**Migration to 4.0.0.** Both initialization-based transports remain available throughout 3.x. Retiring them is a tier-1 goal for 4.0.0. Upgrade the client before switching its URL. Verify discovery, `tools/list` and a read-only call on `/mcp-modern` first. Never automatically replay a write on another endpoint after a timeout or disconnect. See the [migration notes](docs/modernization-review.md#version-340).
 
 Six program resource templates expose metadata, functions, strings, imports, exports, and segments. Seven prompts cover function analysis, documentation, data flow, network data, defensive vulnerability review, comparison, and structure inference. Prompt guidance uses the explicit tool catalog.
 
@@ -377,7 +386,8 @@ src/main/java/ghidrassistmcp/
 ├── GhidrAssistMCPPlugin.java      # CodeBrowser adapter
 ├── GhidrAssistMCPManager.java     # Singleton coordinator
 ├── GhidrAssistMCPProvider.java    # UI provider with tabs
-├── GhidrAssistMCPServer.java      # MCP server implementation
+├── GhidrAssistMCPServer.java      # Shared HTTP server and classic transports
+├── ModernEndpoint.java             # Stateless MCP adapter
 ├── GhidrAssistMCPBackend.java     # Backend tool/resource/prompt management
 ├── McpBackend.java                # Backend interface
 ├── McpTool.java                   # Tool interface
@@ -452,7 +462,7 @@ src/main/java/ghidrassistmcp/
 
 ### Dependencies
 
-- **MCP SDK**: `io.modelcontextprotocol.sdk:mcp-core:2.0.1` and `mcp-json-jackson2:2.0.1`
+- **MCP SDK**: `io.modelcontextprotocol.sdk:mcp-core:2.2.1` and `mcp-json-jackson2:2.2.1`
 - **Jetty Server**: `12.1.14` with EE11 servlet support (HTTP/SSE transport)
 - **Jackson**: `2.21.1` (annotations `2.21`) (JSON processing)
 - **Ghidra API**: Bundled with Ghidra installation

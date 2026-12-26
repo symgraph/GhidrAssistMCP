@@ -114,11 +114,9 @@ The GUI controller writes one private project SaveState checkpoint (`GhidrAssist
 
 ## MCP protocol and execution contracts
 
-The server uses stable Java SDK 2.0.1. Streamable HTTP at `/mcp` is the primary endpoint; `/sse` and `/message` provide compatibility with existing clients. Streamable HTTP negotiates `2025-11-25`; legacy SSE retains `2024-11-05`. The dependency build excludes historical copies from generated `lib/`. The selected SDK, Jackson, schema validator, Jetty, Servlet, Reactor, and logging dependencies are packaged together under private `ghidrassistmcp.internal.*` names, avoiding collisions with Ghidra's older JSON/logging libraries and other extensions. A subprocess regression loads the distributed jar after the original host libraries and exercises HTTP discovery and tool calls.
+The server uses Java SDK 2.2.1. Modern Streamable HTTP at `/mcp-modern` serves `2026-07-28`. Classic HTTP at `/mcp` negotiates up to `2025-11-25`. Legacy SSE retains `2024-11-05` at `/sse` and `/message`. The dependency build excludes historical copies from generated `lib/`. The selected SDK, Jackson, schema validator, Jetty, Servlet, Reactor, and logging dependencies are packaged together under private `ghidrassistmcp.internal.*` names, avoiding collisions with Ghidra's older JSON/logging libraries and other extensions. A subprocess regression loads the distributed jar after the original host libraries and exercises HTTP discovery and tool calls.
 
 The HTTP container moves to the supported Jetty 12.1 line with EE11 servlet support. Jetty 11 has reached end of life; see [Jetty support](https://jetty.org/support.html) and the [Jetty 12.1 documentation](https://jetty.org/docs/jetty/12.1/index.html).
-
-The stable Java SDK implements MCP `2025-11-25`. The latest specification is `2026-07-28`, which introduces stateless self-contained requests and per-request negotiation. The Java SDK roadmap assigns that revision to its next major line. This implementation does not claim support for that protocol revision. See the [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28) and [Java SDK roadmap](https://github.com/modelcontextprotocol/java-sdk/blob/main/ROADMAP.md).
 
 Input schemas are validated before execution. Reads and edits have separate annotations, selectors hidden by the catalog cannot be overridden, and missing required fields fail visibly. Operation failures set `isError`. Adding context preserves the result's structured content, metadata, error flag, and non-text content. JSON result text can also populate structured content; legacy human-readable results retain their existing presentation.
 
@@ -128,7 +126,7 @@ The backend acquires program leases for operations that require a program and re
 
 Cache identity includes the program instance and project/file identity rather than only a filename. Successful raw results are cached only while the program revision remains stable, and response context is added when the result is returned. This prevents duplicate-name collisions, stale focus headers, and cached failures.
 
-The three job tools (`list_tasks`, `get_task_status`, `cancel_task`) remain a documented application job API. They do not advertise the protocol's Tasks extension. Native task negotiation, progress notifications, and complete result schemas for every existing text-based tool are further work.
+The three job tools (`list_tasks`, `get_task_status`, `cancel_task`) remain a documented application job API. They do not advertise the protocol's Tasks extension. Native task negotiation and complete result schemas for every existing text-based tool are further work.
 
 ## Migration and client alignment
 
@@ -139,6 +137,14 @@ Clients must refresh `tools/list` or reconnect and use the new public names. Old
 The original host filesystem and script opt-ins are preserved: `import_file`, `export_program`, and the five script operations are disabled by default. Splitting those operations does not add new execution capabilities.
 
 GhidrAssist and GhidrAssistHL discover tool definitions dynamically, so their client sources do not need renamed function calls for this catalog change. Their optional context-injection helper is unused by the current integration. BinAssistMCP and IDAssistMCP still expose consolidated names; a separate coordinated migration should reuse these naming rules and shared parameter conventions while preserving each host's capabilities. No SymGraph push/pull or ontology contract changes are needed for this pass.
+
+## Version 3.4.0
+
+The modern adapter incorporates the transport and test work from [linted’s PR #80](https://github.com/symgraph/GhidrAssistMCP/pull/80). It leaves the shared backend interfaces intact. Tool definitions and handlers are indexed together on startup and catalog changes. Modern calls use the index and the backend rechecks tool enablement. Structured payloads pass through unchanged. Only SDK-specific types need conversion. The transport streams progress on the originating call and supports tool-list change subscriptions.
+
+The [SDK 2.2.1](https://github.com/modelcontextprotocol/java-sdk/releases/tag/v2.2.1) classic servlet allocates a dedicated non-daemon timer that survives shutdown ([SDK issue #1342](https://github.com/modelcontextprotocol/java-sdk/issues/1342)). Gradle generates a renamed copy from the pinned source artifact using Reactor’s shared timer. The SDK still owns and cancels the subscription. A sweep every 30 minutes removes sessions inactive for a full interval with no open stream. Remove this build step when the upstream lifecycle fix is available. Keep expiry, restart and packaged process exit tests.
+
+**4.0.0 tier-1 goal** — retire the initialization-based transports. First migrate GhidrAssist and GhidrAssistHL, verify client interoperability and announce the cutover. During 3.x, keep `/mcp`, `/sse` and `/message` stable and make `/mcp-modern` available for early migration. Test each protocol directly. Retain the application job API independently of the transport change.
 
 ## Version 3.3.0
 
@@ -152,13 +158,17 @@ The standard catalog includes `clear_code_units` and `save_program`. A waiting h
 2. Convert collection results to typed records with stable cursor pagination, `truncated`, and `next_cursor` fields. This is especially useful for strings, references, large functions, and structure-field searches.
 3. Add `get_current_context` to atomically return the program, browser, function, cursor, and selection. Add `navigate_to_address` as a clear UI navigation operation.
 4. Add read-only dirty-state inspection so annotation changes have predictable persistence before a client closes a program.
-5. Adopt native MCP Tasks/progress where client capabilities support them, retaining the application job API for older clients.
-6. Move to the Java SDK line implementing `2026-07-28` when supported, with protocol-version integration tests and a client compatibility matrix. Keep all Ghidra operations behind the existing backend boundary.
+5. Adopt native MCP Tasks where client capabilities support them, retaining the application job API for older clients.
+6. Track the 4.0.0 client cutover described in the [3.4.0 migration notes](#version-340).
 7. Evaluate catalog selection against the previous names using a fixed benign fixture and natural-language tasks such as “show the pseudocode,” “list callers,” and “change a local variable type.” Measure first-call selection, argument validity, and successful completion. Naming quality is a design choice here, not a measured model-performance claim.
 8. Normalize masked byte-pattern wildcard syntax with `search_bytes`: the preserved signature format uses single `?` tokens, while byte search expects `??` or `**`. Add unambiguous variable/function identities for mutations rather than relying on duplicate display names.
 9. Bring the three MCP companions into alignment through a shared contract table and matching fixture tests, including host-specific deviations.
 
 ## Validation
+
+The 3.4.0 suite compares the enabled catalogs and selected C++ recovery results over classic and modern HTTP. It also exercises the modern Java SDK client, header agreement, subscriptions, disabled tools, all three progress paths, disconnect cleanup and both protocols in the shaded JVM subprocess.
+
+### Historical 3.0.0 validation
 
 Automated tests cover catalog contracts, project-tool path/argument validation and controller dispatch, project creation/opening policies, checked file and metadata saves, partial-save failures, unsaved/busy close guards, lifecycle exclusion and cancellation cleanup, real Streamable HTTP and legacy SSE initialization/discovery/calls with no program loaded, dynamic tool availability, program selection, result preservation, cache identity, bounded shared logging, function hashing, and task consumer cleanup. The packaged subprocess also checks that the SDK/JSON/HTTP classes originate from the private runtime jar, both with Ghidra 12.0's older shared Jackson loaded first and with Ghidra 12.1's host libraries.
 

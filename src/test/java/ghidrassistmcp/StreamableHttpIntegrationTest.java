@@ -47,6 +47,11 @@ class StreamableHttpIntegrationTest {
         server.start();
         endpoint = URI.create("http://127.0.0.1:" + server.getBoundPort() + "/mcp");
 
+        initialize();
+    }
+
+    private void initialize() throws Exception {
+        sessionId = null;
         HttpResponse<String> initialized = send("initialize", Map.of(
             "protocolVersion", "2025-11-25",
             "capabilities", Map.of(),
@@ -54,7 +59,7 @@ class StreamableHttpIntegrationTest {
         assertEquals(200, initialized.statusCode(), initialized.body());
         assertEquals("2025-11-25", json(initialized).path("result")
             .path("protocolVersion").asText());
-        assertEquals("3.3.0", json(initialized).path("result")
+        assertEquals("3.4.0", json(initialized).path("result")
             .path("serverInfo").path("version").asText());
         sessionId = initialized.headers().firstValue("Mcp-Session-Id").orElse(null);
         HttpResponse<String> ready = send("notifications/initialized", Map.of(), false);
@@ -63,12 +68,42 @@ class StreamableHttpIntegrationTest {
 
     @AfterEach
     void stopServer() throws Exception {
+        client.shutdownNow();
         if (server != null) {
             server.stop();
         }
         if (backend != null) {
             backend.shutdown();
         }
+    }
+
+    @Test
+    void idleSessionsExpireAndServerCanRestartWithBothProtocols() throws Exception {
+        server.stop();
+        Duration interval = Duration.ofMillis(400);
+        server = new GhidrAssistMCPServer("127.0.0.1", 0, backend, null, interval);
+        server.start();
+        endpoint = URI.create("http://127.0.0.1:" + server.getBoundPort() + "/mcp");
+        initialize();
+        String idle = sessionId;
+        initialize();
+        String active = sessionId;
+        // Allow multiple sweep boundaries. Pinging the idle session would reset its age.
+        long deadline = System.nanoTime() + interval.multipliedBy(3).toNanos();
+        do {
+            Thread.sleep(50);
+            assertEquals(200, send("ping", Map.of(), true).statusCode());
+        } while (System.nanoTime() < deadline);
+        sessionId = idle;
+        assertEquals(404, send("ping", Map.of(), true).statusCode());
+        server.stop();
+        server.start();
+        endpoint = URI.create("http://127.0.0.1:" + server.getBoundPort() + "/mcp");
+        sessionId = active;
+        assertEquals(404, send("ping", Map.of(), true).statusCode());
+        initialize();
+        assertEquals(200, send("ping", Map.of(), true).statusCode());
+        assertTrue(modern("server/discover", Map.of()).has("capabilities"));
     }
 
     @Test
@@ -123,6 +158,33 @@ class StreamableHttpIntegrationTest {
         }
     }
 
+    private JsonNode modern(String method, Map<String, ?> params) throws Exception {
+        var request = ModernMcpRequests.request(endpoint.resolve("/mcp-modern"),
+            ModernMcpRequests.message(++requestId, method, params), Duration.ofSeconds(20));
+        var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode(), response.body());
+        assertFalse(json(response).has("error"), response.body());
+        return json(response).path("result");
+    }
+
+    @Test
+    void bothProtocolsExposeEquivalentToolContracts() throws Exception {
+        var classic = json(send("tools/list", Map.of(), true)).path("result").path("tools");
+        var expected = new java.util.HashMap<String, JsonNode>();
+        classic.forEach(tool -> expected.put(tool.path("name").asText(), tool));
+        var modernTools = modern("tools/list", Map.of()).path("tools");
+        assertFalse(expected.isEmpty());
+        for (var tool : modernTools) {
+            String name = tool.path("name").asText();
+            var original = expected.remove(name);
+            org.junit.jupiter.api.Assertions.assertNotNull(original, name);
+            for (String field : java.util.List.of("inputSchema", "outputSchema", "annotations", "description")) {
+                assertEquals(original.path(field), tool.path(field), name + " " + field);
+            }
+        }
+        assertTrue(expected.isEmpty(), expected.keySet().toString());
+    }
+
     private JsonNode recovery(String name, Map<String, Object> args) throws Exception {
         var arguments = new java.util.HashMap<>(args);
         arguments.put("program_name", "/cpp-moderate");
@@ -130,6 +192,8 @@ class StreamableHttpIntegrationTest {
         JsonNode result = json(response).path("result");
         assertFalse(result.path("isError").asBoolean(), response.body());
         assertTrue(result.path("structuredContent").isObject(), response.body());
+        var modernResult = modern("tools/call", Map.of("name", name, "arguments", arguments));
+        assertEquals(result.path("structuredContent"), modernResult.path("structuredContent"), name);
         return result.path("structuredContent");
     }
 

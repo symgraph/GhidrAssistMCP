@@ -10,7 +10,7 @@ from pathlib import Path
 from live import Client
 
 
-def exercise(launcher, binary, scripts, root, mode):
+def exercise(launcher, binary, scripts, root, mode, endpoint="mcp"):
     # The server receives only this test project. Existing projects are never opened.
     assert binary.name == "c-simple"
     with socket.socket() as sock:
@@ -38,7 +38,7 @@ def exercise(launcher, binary, scripts, root, mode):
                 time.sleep(0.5)
             else:
                 raise TimeoutError(f"Server did not start. See {log}")
-            client = Client(f"http://127.0.0.1:{port}/mcp", root / "requests.jsonl")
+            client = Client(f"http://127.0.0.1:{port}/{endpoint}", root / "requests.jsonl")
 
             def call(name, expect_error=False, **args):
                 result = client.rpc("tools/call", name=name, arguments=args)
@@ -79,10 +79,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="Path to the symbolized c-simple from build.sh")
     parser.add_argument("scripts", type=Path, help="Installed GhidrAssistMCP ghidra_scripts directory")
+    parser.add_argument("--modern", action="store_true", help="Exercise 3.4+ stateless /mcp-modern")
     args = parser.parse_args()
     launcher = Path(os.environ["GHIDRA_INSTALL_DIR"]) / "support/analyzeHeadless"
     root = Path(tempfile.mkdtemp(prefix="mcp-save-"))
     print(f"Project and logs in {root}", flush=True)
     for phase in ("import", "save", "verify", "readonly"):
-        exercise(launcher, args.binary.resolve(), args.scripts.resolve(), root, phase)
+        exercise(launcher, args.binary.resolve(), args.scripts.resolve(), root, phase,
+                 "mcp-modern" if args.modern else "mcp")
         print(f"{phase} passed", flush=True)

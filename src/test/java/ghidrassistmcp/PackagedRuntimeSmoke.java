@@ -25,6 +25,8 @@ public final class PackagedRuntimeSmoke {
             "ghidrassistmcp.internal.jackson2.core.JsonParser",
             "ghidrassistmcp.internal.jackson2.databind.ObjectMapper",
             "ghidrassistmcp.internal.mcp.spec.McpSchema",
+            "ghidrassistmcp.internal.mcp.modern.McpSchema",
+            "ghidrassistmcp.internal.mcp.server.transport.ManagedStreamableTransport",
             "ghidrassistmcp.internal.networknt.schema.SchemaRegistry",
             "ghidrassistmcp.internal.jetty.server.Server",
             "ghidrassistmcp.internal.slf4j.Logger",
@@ -65,6 +67,13 @@ public final class PackagedRuntimeSmoke {
                 "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"get_pseudocode\",\"arguments\":{\"function\":\"example\"}}}");
             require(result.statusCode() == 200 && compact(result.body()).contains("\"isError\":true"), result.body());
+            var modern = endpoint.resolve("/mcp-modern");
+            var discovery = modern(client, modern, "server/discover", null);
+            require(discovery.contains("2026-07-28") && discovery.contains("3.4.0"), discovery);
+            var catalog = modern(client, modern, "tools/list", null);
+            require(catalog.contains("get_function_hash"), catalog);
+            var call = modern(client, modern, "tools/call", "get_pseudocode");
+            require(compact(call).contains("\"isError\":true"), call);
             System.out.println("PACKAGED_RUNTIME_OK");
         } finally {
             try {
@@ -73,6 +82,27 @@ public final class PackagedRuntimeSmoke {
                 backendClass.getMethod("shutdown").invoke(backend);
             }
         }
+    }
+
+    private static String modern(HttpClient client, URI endpoint, String method, String name) throws Exception {
+        var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(5))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("Mcp-Method", method)
+            .header("MCP-Protocol-Version", "2026-07-28");
+        if (name != null) request.header("Mcp-Name", name);
+        String body = """
+            {"jsonrpc":"2.0","id":4,"method":"%s","params":{
+              "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                       "io.modelcontextprotocol/clientCapabilities":{},
+                       "io.modelcontextprotocol/clientInfo":{"name":"smoke","version":"1"}}%s}}
+            """.formatted(method, name == null ? "" :
+                ",\"name\":\"" + name + "\",\"arguments\":{\"function\":\"example\"}");
+        var response = client.send(request.POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+            HttpResponse.BodyHandlers.ofString());
+        require(response.statusCode() == 200, response.body());
+        require(response.headers().firstValue("Mcp-Session-Id").isEmpty(), response.body());
+        return response.body();
     }
 
     private static HttpResponse<String> send(HttpClient client, URI endpoint, String session, String body)

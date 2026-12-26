@@ -48,7 +48,7 @@ task distributeExtension {
 //----------------------END "DO NOT MODIFY" SECTION-------------------------------
 
 // Product release version; extension.properties retains Ghidra's compatibility version.
-version = '3.3.0'
+version = '3.4.0'
 tasks.withType(Jar).configureEach {
     manifest {
         attributes 'Implementation-Title': project.name,
@@ -114,10 +114,15 @@ repositories {
 	mavenCentral()
 }
 
+def mcpVersion = '2.2.1'
+configurations {
+    mcpSources { transitive = false }
+}
 dependencies {
+    mcpSources "io.modelcontextprotocol.sdk:mcp-core:${mcpVersion}:sources"
 	// Select the Jackson 2 module explicitly; the SDK aggregate defaults to Jackson 3.
-	implementation 'io.modelcontextprotocol.sdk:mcp-core:2.0.1'
-	implementation 'io.modelcontextprotocol.sdk:mcp-json-jackson2:2.0.1'
+	implementation "io.modelcontextprotocol.sdk:mcp-core:${mcpVersion}"
+	implementation "io.modelcontextprotocol.sdk:mcp-json-jackson2:${mcpVersion}"
 	
 	// Jetty embedded server for servlet container
 	implementation 'org.eclipse.jetty:jetty-server:12.1.14'
@@ -132,6 +137,39 @@ dependencies {
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.1.0'
 }
 
+
+// SDK #1342: 2.2.1 cancels the periodic subscription but leaks its private
+// non-daemon scheduler. Use Reactor's shared timer, keeping SDK idle expiry.
+// Generate a distinct class so builds never depend on duplicate class ordering.
+// Remove this backport when upgrading to an SDK that owns the scheduler lifecycle.
+def managedTransport = tasks.register('generateManagedTransport') {
+    def sources = configurations.mcpSources
+    def output = layout.buildDirectory.dir('generated/sources/managedTransport')
+    inputs.files(sources)
+    outputs.dir(output)
+    doLast {
+        def original = 'HttpServletStreamableServerTransportProvider'
+        def name = 'ManagedStreamableTransport'
+        def pkg = 'io/modelcontextprotocol/server/transport'
+        def source = zipTree(sources.singleFile).matching {
+            include "${pkg}/${original}.java"
+        }.singleFile.getText('UTF-8')
+        def timer = 'Schedulers.newSingle("streamable-http-server-transport-session-sweeper")'
+        if (source.count(timer) != 1) {
+            throw new GradleException('Revisit the MCP session scheduler backport for this SDK')
+        }
+        def target = output.get().file("${pkg}/${name}.java").asFile
+        target.parentFile.mkdirs()
+        target.setText('// Modified by GhidrAssistMCP to use a shared session timer (SDK #1342).\n' +
+            source.replace(original, name).replace(timer, 'Schedulers.parallel()'), 'UTF-8')
+    }
+}
+sourceSets.main.java.srcDir(managedTransport)
+tasks.named('zipSource', Zip) {
+    // Ghidra filters paths before applying the destination prefix.
+    include 'io/modelcontextprotocol/server/transport/ManagedStreamableTransport.java'
+    from(managedTransport) { into 'src/main/java' }
+}
 
 // implementation inherits Ghidra's api file trees; copy only our direct Maven
 // dependencies so the private jar never embeds the host platform itself.

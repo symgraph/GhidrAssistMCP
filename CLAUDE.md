@@ -10,7 +10,7 @@ Use Java 25 or newer and the Gradle version supported by the selected Ghidra ins
 GHIDRA_INSTALL_DIR=/home/jtang613/tools/ghidra_12.0_PUBLIC /opt/gradle/bin/gradle buildExtension test
 ```
 
-The product release version is `3.3.0`, declared in `build.gradle` and the backend server metadata. Keep them synchronized when bumping releases. ZIPs and jar manifests carry that version. `extension.properties.version` must retain the Ghidra compatibility token.
+The product release version is `3.4.0`, declared in `build.gradle` and the backend server metadata. Keep them synchronized when bumping releases. ZIPs and jar manifests carry that version. `extension.properties.version` must retain the Ghidra compatibility token.
 
 The extension ZIP is written to `dist/`. `installExtension` changes the Ghidra installation and user extension directories; building alone does not install it. Tests are under `src/test/java/` and use JUnit Jupiter. Include HTTP protocol tests when transport behavior changes, catalog contracts for names/schemas, and focused lifetime tests for concurrency changes.
 
@@ -22,7 +22,7 @@ The extension ZIP is written to `dist/`. `installExtension` changes the Ghidra i
 - `GhidrAssistMCPManager`: one shared runtime, backend, server, configuration, and bounded log. The project manager keeps it alive after all browsers close.
 - `GhidrAssistMCPProvider`: a per-window view of shared state. Providers never own the transport or independently load settings into the backend.
 - `GhidrAssistMCPBackend`: catalog, validation, program resolution, result/error handling, caching, resources, prompts, and jobs.
-- `GhidrAssistMCPServer`: Streamable HTTP `/mcp` plus legacy SSE `/sse` and `/message`; retains SDK server instances for live catalog changes and shutdown.
+- `GhidrAssistMCPServer`: hosts `ModernEndpoint` at `/mcp-modern`, classic Streamable HTTP at `/mcp` and legacy SSE at `/sse` and `/message` on one Jetty server.
 - `tools/RationalizedToolCatalog` and `tools/ExplicitTool`: operation-specific public contracts over shared implementations. The public catalog has 109 tools, 102 enabled by default. Waiting headless sessions also register `finish_session`.
 - `ReadBudget` applies response limits to live, cached and polled reads. `tools/MutationPolicy` carries symbol provenance and overwrite consent across worker and event threads.
 - `project/`: GUI project creation, opening, saving, and closing in the application-owned frontend.
@@ -47,7 +47,9 @@ Program-specific tools accept `program_name`, preferably an exact project path. 
 
 `import_file`, `export_program`, and script operations remain disabled by default. Legacy settings migrate to canonical operations. Old backend aliases support internal compatibility only; they are not exposed as HTTP tools. Clients must refresh their catalog after upgrade.
 
-MCP Java SDK 2.0.1 is supplied through `mcp-core` and `mcp-json-jackson2`. Streamable HTTP supports protocol `2025-11-25`, while legacy SSE uses `2024-11-05`; full `2026-07-28` support belongs to a future SDK migration. Do not claim that the application's job tools implement the negotiated MCP Tasks extension.
+MCP Java SDK 2.2.1 supplies both protocol generations through `mcp-core` and `mcp-json-jackson2`. Keep modern SDK types in the adapter. Modern HTTP uses `2026-07-28` metadata per request. Classic HTTP negotiates up to `2025-11-25` and legacy SSE uses `2024-11-05`. Preserve both initialization-based transports in 3.x. Retirement is a tier-1 goal for 4.0.0. The application job tools do not implement negotiated MCP Tasks.
+
+Gradle generates `ManagedStreamableTransport` from the pinned SDK sources to fix the leaked session timer in SDK issue #1342. On SDK upgrade, revisit the backport and verify idle expiry, active sessions, restart and packaged JVM exit. Keep release version assertions synchronized in the HTTP tests and packaged smoke test.
 
 Generated `lib/` may contain stale jars from prior builds. The Gradle configuration excludes those jars from compilation and packaging. Shadow bundles the selected SDK, Jackson, NetworkNT, Jetty, Servlet, Reactor, and SLF4J runtime under private `ghidrassistmcp.internal.*` packages in one jar; Ghidra API and host Gson remain external. A subprocess test loads the packaged jar after Ghidra's libraries to check isolation and HTTP behavior.
 

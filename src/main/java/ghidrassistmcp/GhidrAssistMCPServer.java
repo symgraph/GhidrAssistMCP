@@ -28,7 +28,7 @@ import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.server.McpServerFeatures;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.server.transport.HttpServletSseServerTransportProvider;
-import io.modelcontextprotocol.server.transport.HttpServletStreamableServerTransportProvider;
+import io.modelcontextprotocol.server.transport.ManagedStreamableTransport;
 import io.modelcontextprotocol.spec.McpSchema;
 
 import ghidra.program.model.listing.Program;
@@ -39,12 +39,20 @@ import ghidrassistmcp.resources.McpResource;
 import ghidrassistmcp.protocol.McpProgressMonitor;
 
 /**
- * Refactored MCP Server implementation that uses the backend architecture.
- * This class handles HTTP transport and delegates business logic to McpBackend.
+ * Hosts modern, classic and legacy transports on one Jetty server and one backend.
  */
 public class GhidrAssistMCPServer {
     
+    static final String INSTRUCTIONS =
+        "Use explicit verb-noun tools such as get_pseudocode and get_disassembly. " +
+        "Use list_project_files and open_program to begin. list_open_programs shows open targets. " +
+        "Pass a unique program_name Project Path when several programs are open. " +
+        "Modification tools change the Ghidra database. When an operation returns a task handle, " +
+        "poll get_task_status to retrieve its result.";
+
     private final McpBackend backend;
+    private final Duration sweepInterval;
+    private ModernEndpoint modern;
     private final GhidrAssistMCPProvider provider;
     private Server jettyServer;
     private McpSyncServer sseServer;
@@ -58,6 +66,12 @@ public class GhidrAssistMCPServer {
     }
     
     public GhidrAssistMCPServer(String host, int port, McpBackend backend, GhidrAssistMCPProvider provider) {
+        this(host, port, backend, provider, Duration.ofMinutes(30));
+    }
+
+    GhidrAssistMCPServer(String host, int port, McpBackend backend, GhidrAssistMCPProvider provider,
+            Duration sweepInterval) {
+        this.sweepInterval = sweepInterval;
         this.host = host;
         this.port = port;
         this.backend = backend;
@@ -65,6 +79,9 @@ public class GhidrAssistMCPServer {
     }
     
     public synchronized void start() throws Exception {
+        if (jettyServer != null) {
+            throw new IllegalStateException("MCP server already started");
+        }
         Msg.info(this, "Starting MCP Server initialization...");
         
         try {
@@ -84,8 +101,9 @@ public class GhidrAssistMCPServer {
             jettyServer.setHandler(context);
             context.addFilter(new FilterHolder((request, response, chain) -> {
                 HttpServletRequest httpRequest = (HttpServletRequest) request;
-                String origin = httpRequest.getHeader("Origin");
-                if (origin != null && !isAllowedOrigin(origin, httpRequest)) {
+                var origins = httpRequest.getHeaders("Origin");
+                if (origins.hasMoreElements() &&
+                        (!isAllowedOrigin(origins.nextElement(), httpRequest) || origins.hasMoreElements())) {
                     ((HttpServletResponse) response).sendError(403, "Origin is not allowed");
                     return;
                 }
@@ -100,42 +118,38 @@ public class GhidrAssistMCPServer {
             String messageEndpoint = "/message";
             String mcpEndpoint = "/mcp";
 
-            HttpServletSseServerTransportProvider sseTransportProvider =
-                HttpServletSseServerTransportProvider.builder()
-                    .jsonMapper(mapper)
-                    .messageEndpoint(messageEndpoint)
-                    .keepAliveInterval(Duration.ofSeconds(15))
-                    .build();
+            // Install the listener before taking the snapshot. Concurrent refreshes
+            // wait for start() to publish all three registrations.
+            if (backend instanceof GhidrAssistMCPBackend ghidraBackend) {
+                ghidraBackend.addToolCatalogListener(catalogListener);
+            }
+            List<McpSchema.Tool> available = backend.getAvailableTools();
+            modern = new ModernEndpoint(backend, mapper, available);
+            modern.mount(context);
 
-            HttpServletStreamableServerTransportProvider streamableTransportProvider =
-                HttpServletStreamableServerTransportProvider.builder()
-                    .jsonMapper(mapper)
-                    .mcpEndpoint(mcpEndpoint)
-                    .keepAliveInterval(Duration.ofSeconds(15))
-                    .build();
+            var sseTransportProvider = HttpServletSseServerTransportProvider.builder()
+                .jsonMapper(mapper)
+                .messageEndpoint(messageEndpoint)
+                .keepAliveInterval(Duration.ofSeconds(15))
+                .build();
+            var streamableTransportProvider = ManagedStreamableTransport.builder()
+                .jsonMapper(mapper)
+                .mcpEndpoint(mcpEndpoint)
+                .sessionSweepInterval(sweepInterval)
+                .keepAliveInterval(Duration.ofSeconds(15))
+                .build();
 
-            // Build MCP server using backend for configuration
-            Msg.info(this, "Building MCP server with backend tools");
             var sseServerBuilder = McpServer.sync(sseTransportProvider)
                 .serverInfo(backend.getServerInfo())
                 .capabilities(backend.getCapabilities())
-                .instructions("Use explicit verb-noun tools such as get_pseudocode and get_disassembly. " +
-                    "Use list_project_files and open_program to begin; list_open_programs shows open targets. " +
-                    "Pass a unique program_name Project Path when several programs are open. " +
-                    "Modification tools change the Ghidra database. Long operations return a task handle; " +
-                    "poll get_task_status to retrieve their result.");
-
+                .instructions(INSTRUCTIONS);
             var streamableServerBuilder = McpServer.sync(streamableTransportProvider)
                 .serverInfo(backend.getServerInfo())
                 .capabilities(backend.getCapabilities())
-                .instructions("Use explicit verb-noun tools such as get_pseudocode and get_disassembly. " +
-                    "Use list_project_files and open_program to begin; list_open_programs shows open targets. " +
-                    "Pass a unique program_name Project Path when several programs are open. " +
-                    "Modification tools change the Ghidra database. Long operations return a task handle; " +
-                    "poll get_task_status to retrieve their result.");
+                .instructions(INSTRUCTIONS);
 
             // Register each tool individually with its own handler
-            for (McpSchema.Tool toolSchema : backend.getAvailableTools()) {
+            for (McpSchema.Tool toolSchema : available) {
                 String toolName = toolSchema.name();
                 BiFunction<McpSyncServerExchange, McpSchema.CallToolRequest, McpSchema.CallToolResult> toolHandler =
                     (exchange, request) -> callTool(toolName, exchange, request);
@@ -146,78 +160,30 @@ public class GhidrAssistMCPServer {
             }
 
             // Register MCP resources and prompts if backend supports them
-            if (backend instanceof GhidrAssistMCPBackend) {
-                GhidrAssistMCPBackend ghidraBackend = (GhidrAssistMCPBackend) backend;
+            if (backend instanceof GhidrAssistMCPBackend ghidraBackend) {
                 registerResources(sseServerBuilder, streamableServerBuilder, ghidraBackend);
                 registerPrompts(sseServerBuilder, streamableServerBuilder, ghidraBackend);
             }
 
             sseServer = sseServerBuilder.build();
             streamableServer = streamableServerBuilder.build();
-            if (backend instanceof GhidrAssistMCPBackend ghidraBackend) {
-                ghidraBackend.addToolCatalogListener(catalogListener);
-            }
-            
-            // Register MCP servlet - use root path since transport provider handles routing internally
-            Msg.info(this, "Registering MCP servlet");
-            
-            try {
-                ServletHolder mcpSseServletHolder = new ServletHolder("mcp-sse-transport", sseTransportProvider);
-                mcpSseServletHolder.setAsyncSupported(true);
-                context.addServlet(mcpSseServletHolder, "/sse");
-                context.addServlet(mcpSseServletHolder, messageEndpoint);
+            ServletHolder sse = new ServletHolder("mcp-sse-transport", sseTransportProvider);
+            sse.setAsyncSupported(true);
+            context.addServlet(sse, "/sse");
+            context.addServlet(sse, messageEndpoint);
+            ServletHolder classic = new ServletHolder("mcp-streamable-transport", streamableTransportProvider);
+            classic.setAsyncSupported(true);
+            context.addServlet(classic, mcpEndpoint + "/*");
 
-                ServletHolder mcpStreamableServletHolder = new ServletHolder("mcp-streamable-transport", streamableTransportProvider);
-                mcpStreamableServletHolder.setAsyncSupported(true);
-                context.addServlet(mcpStreamableServletHolder, "/mcp/*");
-                Msg.info(this, "Registered MCP SSE servlet mapping: /*");
-                Msg.info(this, "Registered MCP Streamable servlet mapping: /mcp/*");
-                
-                // Log configuration
-                Msg.info(this, "Transport provider class: " + sseTransportProvider.getClass().getName());
-                Msg.info(this, "Message endpoint configured as: " + messageEndpoint);
-                Msg.info(this, "SSE endpoint will be: /sse (default)");
-                Msg.info(this, "Expected client URLs:");
-                Msg.info(this, "  SSE: http://" + host + ":" + port + "/sse");
-                Msg.info(this, "  Messages: http://" + host + ":" + port + messageEndpoint);
-                Msg.info(this, "Streamable HTTP transport provider class: " + streamableTransportProvider.getClass().getName());
-                Msg.info(this, "Streamable MCP endpoint: http://" + host + ":" + port + mcpEndpoint);
-                
-            } catch (Exception e) {
-                Msg.error(this, "Failed to register MCP servlet", e);
-                throw e;
-            }
-            
-            // Start Jetty server
-            Msg.info(this, "Starting Jetty server...");
             jettyServer.start();
-            
-            // Verify server is listening
-            if (jettyServer.isStarted()) {
-                Msg.info(this, "GhidrAssistMCP Server successfully started on port " + port);
-                Msg.info(this, "MCP SSE endpoint: http://" + host + ":" + port + "/sse");
-                Msg.info(this, "MCP message endpoint: http://" + host + ":" + port + messageEndpoint);
-                Msg.info(this, "MCP Streamable endpoint: http://" + host + ":" + port + mcpEndpoint);
-                Msg.info(this, "Server state: " + jettyServer.getState());
-                
-                // Log all registered servlets
-                var servletHandler = context.getServletHandler();
-                var servletMappings = servletHandler.getServletMappings();
-                Msg.info(this, "Registered servlet mappings:");
-                for (var mapping : servletMappings) {
-                    Msg.info(this, "  " + mapping.getServletName() + " -> " + String.join(", ", mapping.getPathSpecs()));
-                }
-                
-                // Log server startup to UI
-                if (provider != null) {
-                    provider.logSession("Jetty server listening on port " + port);
-                    provider.logSession("Registered " + backend.getAvailableTools().size() + " MCP tools");
-                    provider.logSession("Ready for MCP client connections");
-                }
-            } else {
-                Msg.error(this, "Failed to start Jetty server - server not in started state");
+            String message = "MCP listening on port " + getBoundPort() + " (modern " + ModernEndpoint.PATH +
+                ", classic /mcp, legacy /sse and /message)";
+            Msg.info(this, message);
+            if (provider != null) {
+                provider.logSession(message);
+                provider.logSession("Registered " + available.size() + " MCP tools");
+                provider.logSession("Ready for MCP client connections");
             }
-            
         } catch (Exception e) {
             Msg.error(this, "Exception during MCP Server startup: " + e.getMessage(), e);
             try {
@@ -234,6 +200,15 @@ public class GhidrAssistMCPServer {
             ghidraBackend.removeToolCatalogListener(catalogListener);
         }
         Exception failure = null;
+        if (modern != null) {
+            try {
+                modern.close();
+            } catch (RuntimeException error) {
+                failure = error;
+            } finally {
+                modern = null;
+            }
+        }
         for (McpSyncServer server : new McpSyncServer[] { sseServer, streamableServer }) {
             if (server != null) {
                 try {
@@ -276,25 +251,25 @@ public class GhidrAssistMCPServer {
         return ((ServerConnector) jettyServer.getConnectors()[0]).getLocalPort();
     }
 
-    /** Refresh enabled tools in both live transports; SDK emits list-changed notifications. */
+    /** Publish a consistent snapshot to each transport when tools or settings change. */
     public synchronized void refreshToolCatalog() {
+        if (jettyServer == null) return;
         List<McpSchema.Tool> available = backend.getAvailableTools();
+        Map<String, McpSchema.Tool> byName = new java.util.LinkedHashMap<>();
+        available.forEach(tool -> byName.put(tool.name(), tool));
+        modern.refreshToolCatalog(available);
         for (McpSyncServer server : new McpSyncServer[] { sseServer, streamableServer }) {
-            if (server == null) {
-                continue;
-            }
-            var existing = new java.util.HashSet<String>();
+            var remaining = new java.util.LinkedHashMap<>(byName);
             for (McpSchema.Tool tool : server.listTools()) {
-                existing.add(tool.name());
-                if (available.stream().noneMatch(candidate -> candidate.name().equals(tool.name()))) {
+                if (tool.equals(byName.get(tool.name()))) {
+                    remaining.remove(tool.name());
+                } else {
                     server.removeTool(tool.name());
                 }
             }
-            for (McpSchema.Tool tool : available) {
-                if (!existing.contains(tool.name())) {
-                    server.addTool(new McpServerFeatures.SyncToolSpecification(tool,
-                        (exchange, request) -> callTool(tool.name(), exchange, request)));
-                }
+            for (McpSchema.Tool tool : remaining.values()) {
+                server.addTool(new McpServerFeatures.SyncToolSpecification(tool,
+                    (exchange, request) -> callTool(tool.name(), exchange, request)));
             }
         }
     }

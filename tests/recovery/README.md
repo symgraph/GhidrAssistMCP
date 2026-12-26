@@ -11,7 +11,7 @@ These are local Linux x86-64 ELF fixtures for a shared billing problem. Each pai
 
 ## Running locally
 
-Use GCC, G++, binutils, Go, Rust, Python 3.10+ and requests. Use the local Ghidra 12.2 project manager with no active project, Streamable HTTP, synchronous tools and import enabled. Only enable import on a trusted endpoint. The server needs access to the same paths. No second GUI is launched. Set MCP_URL to the configured endpoint.
+Use GCC, G++, binutils, Go, Rust, Python 3.10+ and requests. Use the local Ghidra 12.2 project manager with no active project, Streamable HTTP, synchronous tools and import enabled. Only enable import on a trusted endpoint. The server needs access to the same paths. No second GUI is launched. Set MCP_URL to the configured endpoint. Use `/mcp` for classic HTTP or `/mcp-modern` for stateless HTTP on 3.4.0+. The runner selects the protocol from the path before issuing calls. For the separate headless save test, pass `--modern` to `headless.py` to exercise the stateless endpoint.
 
 ```bash
 cd tests/recovery
