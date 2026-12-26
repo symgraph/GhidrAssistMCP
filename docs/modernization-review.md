@@ -2,7 +2,7 @@
 
 Reviewed against the available Ghidra 12.0/12.1 installations and current MCP/SDK documentation on 2026-10-09.
 
-GhidrAssistMCP now exposes an explicit operation catalog and an application-owned server that starts with Ghidra's project manager. The previous 49 registered definitions have been reviewed individually. The public catalog now contains 107 contracts, with 100 enabled by default, including four project lifecycle operations. Shared implementation classes avoid duplicating Ghidra logic, while operation-specific schemas and annotations improve tool discovery and distinguish reads from writes.
+GhidrAssistMCP now exposes an explicit operation catalog and an application-owned server that starts with Ghidra's project manager. The previous 49 registered definitions have been reviewed individually. The public catalog now contains 109 contracts, with 102 enabled by default, including four project lifecycle operations. Shared implementation classes avoid duplicating Ghidra logic, while operation-specific schemas and annotations improve tool discovery and distinguish reads from writes.
 
 ## Naming decisions
 
@@ -140,12 +140,18 @@ The original host filesystem and script opt-ins are preserved: `import_file`, `e
 
 GhidrAssist and GhidrAssistHL discover tool definitions dynamically, so their client sources do not need renamed function calls for this catalog change. Their optional context-injection helper is unused by the current integration. BinAssistMCP and IDAssistMCP still expose consolidated names; a separate coordinated migration should reuse these naming rules and shared parameter conventions while preserving each host's capabilities. No SymGraph push/pull or ontology contract changes are needed for this pass.
 
+## Version 3.3.0
+
+The standard catalog includes `clear_code_units` and `save_program`. A waiting headless launcher also exposes `finish_session`. The session releases its script transaction while waiting and checks the package-private Ghidra 12.x read-only option because a read-only launch can expose an apparently writable domain file. The integration check in `tests/recovery/headless.py` covers first import, explicit save, reopen and read-only refusal.
+
+`ReadBudget` applies client-configurable limits to reads after context decoration, including cache hits and completed job polls. `MutationPolicy` propagates the selected source to symbol and signature writes. Both disassembly readers use native Ghidra rendering. See the [usage notes](../README.md#response-limits-and-continuation) for page formats and defaults.
+
 ## Further improvements
 
 1. Add `get_string` to return complete string content at an address; existing string lists/searches shorten display values. Add pagination for bookmarks and a node/edge budget for call graphs.
 2. Convert collection results to typed records with stable cursor pagination, `truncated`, and `next_cursor` fields. This is especially useful for strings, references, large functions, and structure-field searches.
 3. Add `get_current_context` to atomically return the program, browser, function, cursor, and selection. Add `navigate_to_address` as a clear UI navigation operation.
-4. Add explicit `save_program` and dirty-state inspection so annotation changes have predictable persistence before a client closes a program.
+4. Add read-only dirty-state inspection so annotation changes have predictable persistence before a client closes a program.
 5. Adopt native MCP Tasks/progress where client capabilities support them, retaining the application job API for older clients.
 6. Move to the Java SDK line implementing `2026-07-28` when supported, with protocol-version integration tests and a client compatibility matrix. Keep all Ghidra operations behind the existing backend boundary.
 7. Evaluate catalog selection against the previous names using a fixed benign fixture and natural-language tasks such as “show the pseudocode,” “list callers,” and “change a local variable type.” Measure first-call selection, argument validity, and successful completion. Naming quality is a design choice here, not a measured model-performance claim.

@@ -250,6 +250,7 @@ class VariablesToolPrototypeTest {
             default -> unsupported(method);
         });
         private final Function function = fake(Function.class, (method, args) -> switch (method.getName()) {
+            case "getSymbol", "getSignatureSource", "getParameters" -> null;
             case "getName" -> "saveConfiguration";
             case "getCallingConventionName" -> convention;
             default -> unsupported(method);
@@ -298,7 +299,7 @@ class VariablesToolPrototypeTest {
                 parsedTexts.add(parsedPrototype);
                 if (parseFailure != null) throw parseFailure;
                 return new FunctionDefinitionDataType("saveConfiguration", dataTypes);
-            }, (address, parsed) -> new BackgroundCommand<Program>() {
+            }, (address, parsed, source) -> new BackgroundCommand<Program>() {
                 @Override public boolean applyTo(Program selectedProgram, TaskMonitor monitor) {
                     requireTransaction();
                     assertSame(program, selectedProgram);

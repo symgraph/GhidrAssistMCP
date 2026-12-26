@@ -22,7 +22,6 @@ import ghidra.program.model.pcode.HighFunction;
 import ghidra.program.model.pcode.HighFunctionDBUtil;
 import ghidra.program.model.pcode.HighSymbol;
 import ghidra.program.model.symbol.Namespace;
-import ghidra.program.model.symbol.SourceType;
 import ghidra.program.model.symbol.Symbol;
 import ghidra.program.model.symbol.SymbolIterator;
 import ghidra.program.model.symbol.SymbolTable;
@@ -155,16 +154,16 @@ final class RenameSymbolCore {
 
         switch (targetType) {
             case "function":
-                return renameFunction(program, identifier, newName);
+                return renameFunction(program, identifier, newName, MutationPolicy.from(arguments));
             case "data":
-                return renameData(program, identifier, newName);
+                return renameData(program, identifier, newName, MutationPolicy.from(arguments));
             case "variable": {
                 String variableName = getString(arguments, "variable_name");
                 if (variableName == null || variableName.isEmpty()) {
                     return new RenameResult(false, "variable_name parameter is required when target_type is 'variable'");
                 }
                 return renameVariable(program, identifier, variableName, newName,
-                    decompilerService);
+                    decompilerService, MutationPolicy.from(arguments));
             }
             default:
                 return new RenameResult(false, "Invalid target_type. Use 'function', 'data', or 'variable'");
@@ -200,7 +199,7 @@ final class RenameSymbolCore {
      * Returns a result per request index (partial success supported).
      */
     static Map<Integer, RenameResult> renameVariablesBatch(Program program, String functionName,
-            List<VariableRenameRequest> renames, DecompilerService decompilerService) {
+            List<VariableRenameRequest> renames, DecompilerService decompilerService, MutationPolicy policy) {
         Map<Integer, RenameResult> resultsByIndex = new HashMap<>();
 
         if (program == null) {
@@ -287,7 +286,9 @@ final class RenameSymbolCore {
                     for (ResolvedVarRename r : toApply) {
                         int txId = program.startTransaction("Rename Variable");
                         try {
-                            HighFunctionDBUtil.updateDBVariable(r.symbol, r.newName, null, SourceType.USER_DEFINED);
+                            policy.check(r.symbol.getSymbol());
+                            if (r.symbol.isParameter()) policy.checkSignature(function);
+                            HighFunctionDBUtil.updateDBVariable(r.symbol, r.newName, null, policy.source());
                             program.endTransaction(txId, true);
                             resultsByIndex.put(r.index, new RenameResult(true,
                                 "Successfully renamed variable '" + r.oldName + "' to '" + r.newName +
@@ -344,7 +345,7 @@ final class RenameSymbolCore {
      * Note: Symbol operations must run on the Swing EDT to avoid race conditions with
      * Ghidra's Symbol Tree UI updates.
      */
-    private static RenameResult renameFunction(Program program, String oldName, String newName) {
+    private static RenameResult renameFunction(Program program, String oldName, String newName, MutationPolicy policy) {
         Function function = findFunctionByName(program, oldName);
         if (function == null) {
             return new RenameResult(false, "Function not found: " + oldName);
@@ -357,7 +358,8 @@ final class RenameSymbolCore {
             SwingUtilities.invokeAndWait(() -> {
                 int transactionID = program.startTransaction("Rename Function");
                 try {
-                    Object[] parsed = parseAndCreateNamespace(program, newName);
+                    policy.check(targetFunction.getSymbol());
+                    Object[] parsed = parseAndCreateNamespace(program, newName, policy);
                     if (parsed == null) {
                         program.endTransaction(transactionID, false);
                         resultRef.set(new RenameResult(false, "Invalid qualified name format: " + newName));
@@ -370,7 +372,7 @@ final class RenameSymbolCore {
                     // Global is a destination too. Let Ghidra validate names: functions may
                     // legitimately share one name (overloads, constructors, ABI variants).
                     targetFunction.setParentNamespace(targetNamespace);
-                    targetFunction.setName(simpleName, SourceType.USER_DEFINED);
+                    targetFunction.setName(simpleName, policy.source());
                     String resultName = targetFunction.getName(true);
                     program.endTransaction(transactionID, true);
 
@@ -394,7 +396,7 @@ final class RenameSymbolCore {
      * Note: Symbol operations must run on the Swing EDT to avoid race conditions with
      * Ghidra's Symbol Tree UI updates.
      */
-    private static RenameResult renameData(Program program, String identifier, String newName) {
+    private static RenameResult renameData(Program program, String identifier, String newName, MutationPolicy policy) {
         Address address = resolveDataAddress(program, identifier);
         if (address == null) {
             return new RenameResult(false, "Could not resolve data/global symbol: " + identifier);
@@ -413,7 +415,8 @@ final class RenameSymbolCore {
                         if (primarySymbol != null) {
                             String oldName = primarySymbol.getName();
                             try {
-                                primarySymbol.setName(newName, SourceType.USER_DEFINED);
+                                policy.check(primarySymbol);
+                                primarySymbol.setName(newName, policy.source());
                                 program.endTransaction(transactionID, true);
                                 resultRef.set(new RenameResult(true,
                                     "Successfully renamed data at " + identifier +
@@ -431,7 +434,7 @@ final class RenameSymbolCore {
                             }
                         }
 
-                        program.getSymbolTable().createLabel(targetAddress, newName, SourceType.USER_DEFINED);
+                        program.getSymbolTable().createLabel(targetAddress, newName, policy.source());
                         program.endTransaction(transactionID, true);
                         resultRef.set(new RenameResult(true,
                             "Successfully created label '" + newName + "' at " + identifier));
@@ -443,7 +446,8 @@ final class RenameSymbolCore {
                         Symbol symbol = symbols[0];
                         String oldName = symbol.getName();
                         try {
-                            symbol.setName(newName, SourceType.USER_DEFINED);
+                            policy.check(symbol);
+                            symbol.setName(newName, policy.source());
                             program.endTransaction(transactionID, true);
                             resultRef.set(new RenameResult(true,
                                 "Successfully renamed symbol at " + identifier +
@@ -461,7 +465,7 @@ final class RenameSymbolCore {
                         }
                     }
 
-                    program.getSymbolTable().createLabel(targetAddress, newName, SourceType.USER_DEFINED);
+                    program.getSymbolTable().createLabel(targetAddress, newName, policy.source());
                     program.endTransaction(transactionID, true);
                     resultRef.set(new RenameResult(true,
                         "Successfully created label '" + newName + "' at " + identifier));
@@ -510,7 +514,7 @@ final class RenameSymbolCore {
      * Ghidra's Symbol Tree UI updates.
      */
     private static RenameResult renameVariable(Program program, String functionName,
-            String oldVariableName, String newVariableName, DecompilerService decompilerService) {
+            String oldVariableName, String newVariableName, DecompilerService decompilerService, MutationPolicy policy) {
         Function function = findFunctionByName(program, functionName);
         if (function == null) {
             return new RenameResult(false, "Function not found: " + functionName);
@@ -554,7 +558,9 @@ final class RenameSymbolCore {
             SwingUtilities.invokeAndWait(() -> {
                 int transactionID = program.startTransaction("Rename Variable");
                 try {
-                    HighFunctionDBUtil.updateDBVariable(symbolToRename, newVariableName, null, SourceType.USER_DEFINED);
+                    policy.check(symbolToRename.getSymbol());
+                    if (symbolToRename.isParameter()) policy.checkSignature(function);
+                    HighFunctionDBUtil.updateDBVariable(symbolToRename, newVariableName, null, policy.source());
                     program.endTransaction(transactionID, true);
                     resultRef.set(new RenameResult(true,
                         "Successfully renamed variable '" + oldVariableName + "' to '" + newVariableName +
@@ -589,7 +595,7 @@ final class RenameSymbolCore {
      *
      * @return Object[] with [Namespace, String simpleName], or null on error
      */
-    private static Object[] parseAndCreateNamespace(Program program, String qualifiedName) {
+    private static Object[] parseAndCreateNamespace(Program program, String qualifiedName, MutationPolicy policy) {
         if (!qualifiedName.contains("::")) {
             return new Object[] { program.getGlobalNamespace(), qualifiedName };
         }
@@ -614,11 +620,11 @@ final class RenameSymbolCore {
                 if (existingNs != null) {
                     currentNamespace = existingNs;
                 } else {
-                    currentNamespace = symbolTable.createClass(currentNamespace, nsName, SourceType.USER_DEFINED);
+                    currentNamespace = symbolTable.createClass(currentNamespace, nsName, policy.source());
                 }
             } catch (Exception e) {
                 try {
-                    currentNamespace = symbolTable.createNameSpace(currentNamespace, nsName, SourceType.USER_DEFINED);
+                    currentNamespace = symbolTable.createNameSpace(currentNamespace, nsName, policy.source());
                 } catch (Exception e2) {
                     return null;
                 }

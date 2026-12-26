@@ -345,6 +345,7 @@ class RenameSymbolBatchProgressTest {
             Address address = space.getAddress(offset);
             names.put(address, name);
             functions.put(address, fake(Function.class, (method, args) -> switch (method.getName()) {
+                case "getSymbol", "getSignatureSource", "getParameters" -> null;
                 case "getName" -> names.get(address);
                 case "getEntryPoint" -> address;
                 case "getParentNamespace" -> global;

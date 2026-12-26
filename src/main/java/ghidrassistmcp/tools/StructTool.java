@@ -46,7 +46,6 @@ import ghidra.program.model.pcode.HighVariable;
 import ghidra.program.model.symbol.RefType;
 import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.ReferenceIterator;
-import ghidra.program.model.symbol.SourceType;
 import ghidra.util.Msg;
 import ghidra.util.exception.DuplicateNameException;
 import ghidra.util.exception.InvalidInputException;
@@ -1118,7 +1117,7 @@ public class StructTool implements McpTool {
                 .build();
         }
 
-        StructureResult result = createAndApplyStructure(currentProgram, functionIdentifier, variableName);
+        StructureResult result = createAndApplyStructure(currentProgram, functionIdentifier, variableName, MutationPolicy.from(arguments));
 
         return McpSchema.CallToolResult.builder()
             .addTextContent(result.success ?
@@ -1139,14 +1138,14 @@ public class StructTool implements McpTool {
         }
     }
 
-    private StructureResult createAndApplyStructure(Program program, String functionIdentifier, String variableName) {
+    private StructureResult createAndApplyStructure(Program program, String functionIdentifier, String variableName, MutationPolicy policy) {
         final StringBuilder errorMessage = new StringBuilder();
         final StringBuilder successMessage = new StringBuilder();
         final AtomicBoolean success = new AtomicBoolean(false);
 
         try {
             SwingUtilities.invokeAndWait(() ->
-                performStructureCreation(program, functionIdentifier, variableName, success, successMessage, errorMessage));
+                performStructureCreation(program, functionIdentifier, variableName, policy, success, successMessage, errorMessage));
         } catch (Exception e) {
             String msg = "Failed to create structure on Swing thread: " + e.getMessage();
             errorMessage.append(msg);
@@ -1156,7 +1155,7 @@ public class StructTool implements McpTool {
         return new StructureResult(success.get(), successMessage.toString(), errorMessage.toString());
     }
 
-    private void performStructureCreation(Program program, String functionIdentifier, String variableName,
+    private void performStructureCreation(Program program, String functionIdentifier, String variableName, MutationPolicy policy,
                                         AtomicBoolean success, StringBuilder successMessage, StringBuilder errorMessage) {
         int txId = program.startTransaction("Auto Create Structure");
         boolean committed = false;
@@ -1188,7 +1187,9 @@ public class StructTool implements McpTool {
                     return;
                 }
 
-                boolean applied = createAndApplyStructureImpl(program, function, highVar, decompiler, highFunction,
+                policy.check(highVar.getSymbol().getSymbol());
+                if (highVar.getSymbol().isParameter()) policy.checkSignature(function);
+                boolean applied = createAndApplyStructureImpl(program, function, highVar, policy, decompiler, highFunction,
                     successMessage, errorMessage);
 
                 if (applied) {
@@ -1207,7 +1208,7 @@ public class StructTool implements McpTool {
         }
     }
 
-    private boolean createAndApplyStructureImpl(Program program, Function function, HighVariable highVar,
+    private boolean createAndApplyStructureImpl(Program program, Function function, HighVariable highVar, MutationPolicy policy,
                                              DecompInterface decompiler, HighFunction highFunction,
                                              StringBuilder successMessage, StringBuilder errorMessage) throws Exception {
 
@@ -1238,11 +1239,11 @@ public class StructTool implements McpTool {
         Variable var = findVariableFromDecompiler(function, highFunction, highVar.getSymbol().getName());
 
         if (var != null && var instanceof ghidra.program.model.listing.AutoParameterImpl) {
-            updateFunctionParameter(function, var.getName(), ptrStruct);
+            updateFunctionParameter(function, var.getName(), ptrStruct, policy);
             successMessage.append("Updated function parameter '").append(var.getName())
                          .append("' with structure type: ").append(structDT.getName());
         } else {
-            HighFunctionDBUtil.updateDBVariable(highVar.getSymbol(), null, ptrStruct, SourceType.USER_DEFINED);
+            HighFunctionDBUtil.updateDBVariable(highVar.getSymbol(), null, ptrStruct, policy.source());
             successMessage.append("Updated local variable '").append(highVar.getSymbol().getName())
                          .append("' with structure type: ").append(structDT.getName());
         }
@@ -1330,7 +1331,7 @@ public class StructTool implements McpTool {
     }
 
     private void updateFunctionParameter(Function function, String paramName,
-                                       DataType newType) throws InvalidInputException, DuplicateNameException {
+                                       DataType newType, MutationPolicy policy) throws InvalidInputException, DuplicateNameException {
 
         Parameter[] parameters = function.getParameters();
         Parameter[] newParams = new Parameter[parameters.length];
@@ -1342,7 +1343,7 @@ public class StructTool implements McpTool {
                     newType,
                     parameters[i].getVariableStorage(),
                     function.getProgram(),
-                    SourceType.USER_DEFINED
+                    policy.source()
                 );
             } else {
                 newParams[i] = parameters[i];
@@ -1354,7 +1355,7 @@ public class StructTool implements McpTool {
             null,
             FunctionUpdateType.CUSTOM_STORAGE,
             true,
-            SourceType.USER_DEFINED,
+            policy.source(),
             newParams
         );
     }

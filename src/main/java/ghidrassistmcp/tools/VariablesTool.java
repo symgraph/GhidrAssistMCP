@@ -46,7 +46,7 @@ public class VariablesTool implements McpTool {
         this(decompilerService,
             (program, prototype) -> new FunctionSignatureParser(program.getDataTypeManager(), null)
                 .parse(null, prototype),
-            (address, signature) -> new ApplyFunctionSignatureCmd(address, signature, SourceType.USER_DEFINED));
+            (address, signature, source) -> new ApplyFunctionSignatureCmd(address, signature, source));
     }
 
     VariablesTool(DecompilerService decompilerService, PrototypeParser prototypeParser,
@@ -222,7 +222,7 @@ public class VariablesTool implements McpTool {
                 return result("address_or_name or var_name/variable_name is required for global rename");
             }
 
-            Map<String, Object> renameArgs = new HashMap<>();
+            Map<String, Object> renameArgs = new HashMap<>(arguments);
             renameArgs.put("target_type", "data");
             renameArgs.put("identifier", globalTarget);
             renameArgs.put("new_name", newName);
@@ -250,8 +250,11 @@ public class VariablesTool implements McpTool {
                 if (sym.getName().equals(variableName)) {
                     int txId = program.startTransaction("Rename Variable");
                     try {
+                        var policy = MutationPolicy.from(arguments);
+                        policy.check(sym.getSymbol());
+                        if (sym.isParameter()) policy.checkSignature(function);
                         ghidra.program.model.pcode.HighFunctionDBUtil.updateDBVariable(
-                            sym, newName, null, SourceType.USER_DEFINED);
+                            sym, newName, null, policy.source());
                         program.endTransaction(txId, true);
                         return result("Renamed '" + variableName + "' to '" + newName + "' in " + functionName);
                     } catch (Exception e) {
@@ -294,8 +297,11 @@ public class VariablesTool implements McpTool {
                 if (sym.getName().equals(variableName)) {
                     int txId = program.startTransaction("Retype Variable");
                     try {
+                        var policy = MutationPolicy.from(arguments);
+                        policy.check(sym.getSymbol());
+                        if (sym.isParameter()) policy.checkSignature(function);
                         ghidra.program.model.pcode.HighFunctionDBUtil.updateDBVariable(
-                            sym, null, dataType, SourceType.USER_DEFINED);
+                            sym, null, dataType, policy.source());
                         program.endTransaction(txId, true);
                         return result("Retyped '" + variableName + "' to " + dataType.getName() + " in " + functionName);
                     } catch (Exception e) {
@@ -336,7 +342,10 @@ public class VariablesTool implements McpTool {
                     sig.setCallingConvention(PrototypeCallingConvention.resolve(compiler,
                         func.getCallingConventionName(), declaration.callingConvention()));
 
-                    BackgroundCommand<Program> cmd = signatureCommandFactory.create(addr, sig);
+                    var policy = MutationPolicy.from(arguments);
+                    policy.checkSignature(func);
+                    if (!func.getName().equals(sig.getName())) policy.check(func.getSymbol());
+                    BackgroundCommand<Program> cmd = signatureCommandFactory.create(addr, sig, policy.source());
                     if (cmd.applyTo(program, new ConsoleTaskMonitor())) {
                         success.set(true);
                     } else {
@@ -364,7 +373,7 @@ public class VariablesTool implements McpTool {
 
     @FunctionalInterface
     interface SignatureCommandFactory {
-        BackgroundCommand<Program> create(Address address, FunctionDefinitionDataType signature);
+        BackgroundCommand<Program> create(Address address, FunctionDefinitionDataType signature, SourceType source);
     }
 
     private Function findFunction(Program program, String name) {

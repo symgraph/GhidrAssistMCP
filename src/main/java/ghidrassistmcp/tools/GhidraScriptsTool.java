@@ -123,6 +123,7 @@ public class GhidraScriptsTool implements McpTool {
                     "type", "integer",
                     "description", "For action='get': maximum source bytes to return. Default: 65536",
                     "default", 65536,
+                    "maximum", ghidrassistmcp.ReadBudget.MAX_BYTES,
                     "minimum", 1
                 )),
                 Map.entry("args", Map.of(

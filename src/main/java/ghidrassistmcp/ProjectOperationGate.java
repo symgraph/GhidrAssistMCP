@@ -12,11 +12,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ProjectOperationGate {
     private final Map<Object, String> activeOperations = new LinkedHashMap<>();
     private boolean transitionActive;
+    private boolean finished;
+
+    synchronized void finish() {
+        if (!transitionActive) throw new IllegalStateException("Expected exclusive session access");
+        finished = true;
+    }
 
     public Runnable acquireOperation() { return acquireOperation("MCP request"); }
 
     public synchronized Runnable acquireOperation(String name) {
-        if (transitionActive) {
+        if (transitionActive || finished) {
             throw new IllegalStateException("A Ghidra project operation is in progress. Retry after it completes.");
         }
         Object permit = new Object();
@@ -29,7 +35,7 @@ public final class ProjectOperationGate {
     }
 
     public synchronized Runnable acquireTransition() {
-        if (transitionActive) {
+        if (transitionActive || finished) {
             throw new IllegalStateException("A Ghidra project operation is already in progress. Retry after it completes.");
         }
         if (!activeOperations.isEmpty()) {

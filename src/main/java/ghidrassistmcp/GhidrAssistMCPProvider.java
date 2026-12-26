@@ -15,6 +15,8 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
+import javax.swing.JComboBox;
+import ghidrassistmcp.tools.MutationPolicy;
 import javax.swing.JTabbedPane;
 import javax.swing.JTable;
 import javax.swing.JTextArea;
@@ -33,6 +35,10 @@ public final class GhidrAssistMCPProvider extends ComponentProvider {
     private final JTabbedPane tabs = new JTabbedPane();
     private final JTextField host = new JTextField(20);
     private final JSpinner port = new JSpinner(new SpinnerNumberModel(8080, 1, 65535, 1));
+    private final JComboBox<String> source = new JComboBox<>(MutationPolicy.SOURCES.toArray(String[]::new));
+    private final JSpinner bytes = new JSpinner(new SpinnerNumberModel(32768, 1024, ReadBudget.MAX_BYTES, 1024));
+    private final JSpinner lines = new JSpinner(new SpinnerNumberModel(300, 1, 100000, 1));
+    private final JSpinner items = new JSpinner(new SpinnerNumberModel(100, 1, 10000, 1));
     private final JCheckBox enabled = new JCheckBox("Enable MCP Server");
     private final JCheckBox async = new JCheckBox("Enable async tool execution");
     private final DefaultTableModel tableModel = new DefaultTableModel(
@@ -62,11 +68,19 @@ public final class GhidrAssistMCPProvider extends ComponentProvider {
 
     private void buildComponent() {
         JPanel configuration = new JPanel(new BorderLayout(8, 8));
-        JPanel settings = new JPanel(new GridLayout(3, 2, 8, 8));
+        JPanel settings = new JPanel(new GridLayout(0, 2, 8, 8));
         settings.add(new JLabel("Host:"));
         settings.add(host);
         settings.add(new JLabel("Port:"));
         settings.add(port);
+        settings.add(new JLabel("Default mutation source"));
+        settings.add(source);
+        settings.add(new JLabel("Read budget (bytes)"));
+        settings.add(bytes);
+        settings.add(new JLabel("Lines per page"));
+        settings.add(lines);
+        settings.add(new JLabel("Items per page"));
+        settings.add(items);
         settings.add(enabled);
         settings.add(async);
         async.setToolTipText("Long-running tools return a task ID when enabled.");
@@ -109,7 +123,8 @@ public final class GhidrAssistMCPProvider extends ComponentProvider {
         }
         try {
             manager.applyConfiguration(host.getText().trim(), (Integer) port.getValue(),
-                enabled.isSelected(), async.isSelected(), states);
+                enabled.isSelected(), async.isSelected(), states, (String) source.getSelectedItem(),
+                new ReadBudget((Integer) bytes.getValue(), (Integer) lines.getValue(), (Integer) items.getValue()));
         } catch (IllegalArgumentException e) {
             manager.onLogMessage("Configuration not saved: " + e.getMessage());
         }
@@ -128,6 +143,11 @@ public final class GhidrAssistMCPProvider extends ComponentProvider {
             if (detached) {
                 return;
             }
+            source.setSelectedItem(manager.getBackend().getMutationSource());
+            var budget = manager.getBackend().getReadBudget();
+            bytes.setValue(budget.bytes());
+            lines.setValue(budget.lines());
+            items.setValue(budget.items());
             host.setText(manager.getCurrentHost());
             port.setValue(manager.getCurrentPort());
             enabled.setSelected(manager.isServerEnabled());

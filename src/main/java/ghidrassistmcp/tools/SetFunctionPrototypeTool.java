@@ -16,7 +16,6 @@ import ghidra.program.model.data.DataTypeManager;
 import ghidra.program.model.data.FunctionDefinitionDataType;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Program;
-import ghidra.program.model.symbol.SourceType;
 import ghidra.util.Msg;
 import ghidra.util.task.ConsoleTaskMonitor;
 import ghidrassistmcp.GhidrAssistMCPBackend;
@@ -83,7 +82,7 @@ public class SetFunctionPrototypeTool implements McpTool {
         }
 
         // Use proper prototype setting with transaction handling
-        PrototypeResult result = setFunctionPrototype(currentProgram, functionAddrStr, prototype);
+        PrototypeResult result = setFunctionPrototype(currentProgram, functionAddrStr, prototype, MutationPolicy.from(arguments));
 
         return McpSchema.CallToolResult.builder()
             .addTextContent(result.success ?
@@ -114,7 +113,7 @@ public class SetFunctionPrototypeTool implements McpTool {
     /**
      * Set a function's prototype with proper error handling using ApplyFunctionSignatureCmd
      */
-    private PrototypeResult setFunctionPrototype(Program program, String functionAddrStr, String prototype) {
+    private PrototypeResult setFunctionPrototype(Program program, String functionAddrStr, String prototype, MutationPolicy policy) {
         // Input validation
         if (program == null) return new PrototypeResult(false, "No program loaded");
         if (functionAddrStr == null || functionAddrStr.isEmpty()) {
@@ -129,7 +128,7 @@ public class SetFunctionPrototypeTool implements McpTool {
 
         try {
             SwingUtilities.invokeAndWait(() -> 
-                applyFunctionPrototype(program, functionAddrStr, prototype, success, errorMessage));
+                applyFunctionPrototype(program, functionAddrStr, prototype, policy, success, errorMessage));
         } catch (Exception e) {
             String msg = "Failed to set function prototype on Swing thread: " + e.getMessage();
             errorMessage.append(msg);
@@ -142,7 +141,7 @@ public class SetFunctionPrototypeTool implements McpTool {
     /**
      * Helper method that applies the function prototype within a transaction
      */
-    private void applyFunctionPrototype(Program program, String functionAddrStr, String prototype, 
+    private void applyFunctionPrototype(Program program, String functionAddrStr, String prototype, MutationPolicy policy,
                                        AtomicBoolean success, StringBuilder errorMessage) {
         try {
             // Get the address and function
@@ -164,11 +163,13 @@ public class SetFunctionPrototypeTool implements McpTool {
 
             Msg.info(this, "Setting prototype for function " + func.getName() + ": " + prototype);
 
+            policy.checkSignature(func);
+            policy.check(func.getSymbol());
             // Store original prototype as a comment for reference
             addPrototypeComment(program, func, prototype);
 
             // Use proper function signature parsing and application
-            parseFunctionSignatureAndApply(program, addr, prototype, success, errorMessage);
+            parseFunctionSignatureAndApply(program, addr, prototype, policy, success, errorMessage);
 
         } catch (Exception e) {
             String msg = "Error setting function prototype: " + e.getMessage();
@@ -180,7 +181,7 @@ public class SetFunctionPrototypeTool implements McpTool {
     /**
      * Parse and apply the function signature with error handling
      */
-    private void parseFunctionSignatureAndApply(Program program, Address addr, String prototype,
+    private void parseFunctionSignatureAndApply(Program program, Address addr, String prototype, MutationPolicy policy,
                                               AtomicBoolean success, StringBuilder errorMessage) {
         // Use ApplyFunctionSignatureCmd to parse and apply the signature
         int txProto = program.startTransaction("Set function prototype");
@@ -204,7 +205,7 @@ public class SetFunctionPrototypeTool implements McpTool {
 
             // Create and apply the command
             ApplyFunctionSignatureCmd cmd = new ApplyFunctionSignatureCmd(
-                addr, sig, SourceType.USER_DEFINED);
+                addr, sig, policy.source());
 
             // Apply the command to the program
             boolean cmdResult = cmd.applyTo(program, new ConsoleTaskMonitor());

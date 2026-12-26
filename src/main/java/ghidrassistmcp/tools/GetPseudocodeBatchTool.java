@@ -45,9 +45,9 @@ public final class GetPseudocodeBatchTool implements McpTool {
     @Override public boolean isCacheable() { return false; }
     @Override public boolean isIdempotent() { return true; }
     @Override public String getDescription() {
-        return "Decompile a nonempty list of functions in the same program, in request order. Returns full code by default, " +
+        return "Decompile a nonempty list of functions in the same program, in request order. Subject to response budgets, returns source " +
             "in each successful results[].code and in readable text, with per-function ranges and errors. " +
-            "Optional 1-based start_line/max_lines explicitly page each function; omitted max_lines returns all remaining lines.";
+            "Optional 1-based start_line/max_lines explicitly page each function; omitted max_lines selects all remaining lines.";
     }
     @Override public McpSchema.JsonSchema getInputSchema() {
         return new McpSchema.JsonSchema("object", Map.of(

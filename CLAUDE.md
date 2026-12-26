@@ -10,7 +10,7 @@ Use Java 25 or newer and the Gradle version supported by the selected Ghidra ins
 GHIDRA_INSTALL_DIR=/home/jtang613/tools/ghidra_12.0_PUBLIC /opt/gradle/bin/gradle buildExtension test
 ```
 
-The product release version is `3.2.0`, declared in `build.gradle` and the backend server metadata. Keep them synchronized when bumping releases. ZIPs and jar manifests carry that version. `extension.properties.version` must retain the Ghidra compatibility token.
+The product release version is `3.3.0`, declared in `build.gradle` and the backend server metadata. Keep them synchronized when bumping releases. ZIPs and jar manifests carry that version. `extension.properties.version` must retain the Ghidra compatibility token.
 
 The extension ZIP is written to `dist/`. `installExtension` changes the Ghidra installation and user extension directories; building alone does not install it. Tests are under `src/test/java/` and use JUnit Jupiter. Include HTTP protocol tests when transport behavior changes, catalog contracts for names/schemas, and focused lifetime tests for concurrency changes.
 
@@ -23,7 +23,8 @@ The extension ZIP is written to `dist/`. `installExtension` changes the Ghidra i
 - `GhidrAssistMCPProvider`: a per-window view of shared state. Providers never own the transport or independently load settings into the backend.
 - `GhidrAssistMCPBackend`: catalog, validation, program resolution, result/error handling, caching, resources, prompts, and jobs.
 - `GhidrAssistMCPServer`: Streamable HTTP `/mcp` plus legacy SSE `/sse` and `/message`; retains SDK server instances for live catalog changes and shutdown.
-- `tools/RationalizedToolCatalog` and `tools/ExplicitTool`: operation-specific public contracts over shared implementations. The public catalog has 107 tools, 100 enabled by default.
+- `tools/RationalizedToolCatalog` and `tools/ExplicitTool`: operation-specific public contracts over shared implementations. The public catalog has 109 tools, 102 enabled by default. Waiting headless sessions also register `finish_session`.
+- `ReadBudget` applies response limits to live, cached and polled reads. `tools/MutationPolicy` carries symbol provenance and overwrite consent across worker and event threads.
 - `project/`: GUI project creation, opening, saving, and closing in the application-owned frontend.
 - `ProjectOperationGate`: fail-fast lifecycle exclusion across tools, resources, prompts, and physical async-worker cleanup.
 - `tasks/`: custom job tracking, bounded pending work, cancellation, and execution cleanup.

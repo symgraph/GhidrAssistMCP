@@ -54,7 +54,7 @@ class StreamableHttpIntegrationTest {
         assertEquals(200, initialized.statusCode(), initialized.body());
         assertEquals("2025-11-25", json(initialized).path("result")
             .path("protocolVersion").asText());
-        assertEquals("3.2.0", json(initialized).path("result")
+        assertEquals("3.3.0", json(initialized).path("result")
             .path("serverInfo").path("version").asText());
         sessionId = initialized.headers().firstValue("Mcp-Session-Id").orElse(null);
         HttpResponse<String> ready = send("notifications/initialized", Map.of(), false);
@@ -77,7 +77,7 @@ class StreamableHttpIntegrationTest {
         assertTrue(names.containsAll(Set.of("get_pseudocode", "get_disassembly",
             "get_function_hash", "get_function_byte_pattern", "get_function_prototype",
             "list_project_files", "open_program", "create_project", "open_project",
-            "save_project", "close_project", "inspect_dispatch_table", "preview_structure",
+            "save_project", "close_project", "save_program", "clear_code_units", "inspect_dispatch_table", "preview_structure",
             "compare_function_signatures", "search_string_fragments")), names.toString());
         assertFalse(names.contains("get_code"));
         assertFalse(names.contains("get_function_signature"));
@@ -107,6 +107,15 @@ class StreamableHttpIntegrationTest {
                 .path("rename_preview").size());
             assertFalse(recovery("preview_structure", Map.of("function", "billing::Linear::charge",
                 "variable_name", "this")).path("fields").isEmpty());
+            var args = new java.util.HashMap<String,Object>();
+            args.put("function","billing::quote_tariff");
+            args.put("max_lines",2);
+            var page = recovery("get_disassembly", args);
+            assertTrue(page.path("truncated").asBoolean());
+            args.put("continuation",page.path("continuation").asText());
+            assertTrue(recovery("get_disassembly",args).path("offset").asInt() > 0);
+            var typedPage = recovery("inspect_dispatch_table",Map.of("address",table,"max_bytes",1024));
+            assertEquals("fields",typedPage.path("page_kind").asText(),typedPage.toString());
             assertEquals(revision, fixture.getModificationNumber());
         } finally {
             fixture = null;

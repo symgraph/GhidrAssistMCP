@@ -339,9 +339,20 @@ public final class GhidrAssistMCPManager implements McpEventListener {
 
     public void applyConfiguration(String host, int port, boolean enabled, boolean asyncEnabled,
                                    Map<String, Boolean> toolStates) {
+        applyConfiguration(host, port, enabled, asyncEnabled, toolStates, backend.getMutationSource(), backend.getReadBudget());
+    }
+
+    void applyConfiguration(String host, int port, boolean enabled, boolean asyncEnabled,
+                            Map<String, Boolean> toolStates, String source, ReadBudget budget) {
         if (host == null || host.isBlank() || port < 1 || port > 65535) {
             throw new IllegalArgumentException("A host and port between 1 and 65535 are required");
         }
+        backend.setMutationSource(source);
+        backend.setReadBudget(budget);
+        Preferences.setProperty(PREFIX + "Mutation Source", source);
+        Preferences.setProperty(PREFIX + "Read Bytes", String.valueOf(budget.bytes()));
+        Preferences.setProperty(PREFIX + "Read Lines", String.valueOf(budget.lines()));
+        Preferences.setProperty(PREFIX + "Read Items", String.valueOf(budget.items()));
         boolean restart = !host.equals(currentHost) || port != currentPort || enabled != serverEnabled;
         currentHost = host;
         currentPort = port;
@@ -368,6 +379,14 @@ public final class GhidrAssistMCPManager implements McpEventListener {
     }
 
     private void loadSettings() {
+        try {
+            backend.setMutationSource(Preferences.getProperty(PREFIX + "Mutation Source", ghidrassistmcp.tools.MutationPolicy.DEFAULT));
+            backend.setReadBudget(new ReadBudget(Integer.parseInt(Preferences.getProperty(PREFIX + "Read Bytes","32768")),
+                Integer.parseInt(Preferences.getProperty(PREFIX + "Read Lines","300")),
+                Integer.parseInt(Preferences.getProperty(PREFIX + "Read Items","100"))));
+        } catch (IllegalArgumentException e) {
+            Msg.warn(this, "Invalid saved MCP defaults: " + e.getMessage());
+        }
         currentHost = Preferences.getProperty(PREFIX + "Server Host", "localhost");
         try {
             currentPort = Integer.parseInt(Preferences.getProperty(PREFIX + "Server Port", "8080"));

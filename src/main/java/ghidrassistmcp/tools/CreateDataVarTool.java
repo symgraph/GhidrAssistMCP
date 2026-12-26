@@ -7,7 +7,6 @@ import ghidra.program.model.address.Address;
 import ghidra.program.model.data.DataType;
 import ghidra.program.model.data.DataTypeManager;
 import ghidra.program.model.listing.Program;
-import ghidra.program.model.symbol.SourceType;
 import ghidrassistmcp.McpTool;
 import io.modelcontextprotocol.spec.McpSchema;
 
@@ -67,7 +66,9 @@ public class CreateDataVarTool implements McpTool {
             currentProgram.getListing().createData(address, dataType);
 
             if (name != null && !name.isEmpty()) {
-                currentProgram.getSymbolTable().createLabel(address, name, SourceType.USER_DEFINED);
+                var policy = MutationPolicy.from(arguments);
+                policy.check(currentProgram.getSymbolTable().getPrimarySymbol(address));
+                currentProgram.getSymbolTable().createLabel(address, name, policy.source());
             }
 
             currentProgram.endTransaction(txId, true);

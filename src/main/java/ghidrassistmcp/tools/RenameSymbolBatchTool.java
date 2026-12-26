@@ -135,6 +135,7 @@ public class RenameSymbolBatchTool implements McpTool {
 
         ObjectNode root = objectMapper.createObjectNode();
         root.put("program", currentProgram.getName());
+        var policy = MutationPolicy.from(arguments);
         root.put("total", renames.size());
 
         ArrayNode results = objectMapper.createArrayNode();
@@ -190,7 +191,10 @@ public class RenameSymbolBatchTool implements McpTool {
 
             RenameSymbolCore.RenameResult r;
             try {
-                r = RenameSymbolCore.renameOne(itemArgs, currentProgram, decompilerService);
+                var request = new HashMap<>(itemArgs);
+                request.put("source_type", policy.source().name());
+                request.put("overwrite_user_defined", policy.overwrite());
+                r = RenameSymbolCore.renameOne(request, currentProgram, decompilerService);
             } catch (Exception e) {
                 r = new RenameSymbolCore.RenameResult(false, "Unhandled error: " + e.getMessage());
             }
@@ -208,7 +212,7 @@ public class RenameSymbolBatchTool implements McpTool {
 
             Map<Integer, RenameSymbolCore.RenameResult> perIndex =
                 RenameSymbolCore.renameVariablesBatch(currentProgram, functionName, reqs,
-                    decompilerService);
+                    decompilerService, policy);
 
             for (RenameSymbolCore.VariableRenameRequest req : reqs) {
                 ObjectNode node = itemNodes.get(req.index);

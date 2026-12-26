@@ -275,12 +275,13 @@ class CreateFunctionToolTest {
         private Snapshot before;
 
         private final Function function = fake(Function.class, (method, args) -> switch (method.getName()) {
+            case "getSymbol", "getSignatureSource", "getParameters" -> null;
             case "getName" -> name;
             case "getEntryPoint" -> entry;
             case "getBody" -> body;
             case "setName" -> {
                 requireTransaction();
-                assertEquals(SourceType.USER_DEFINED, args[1]);
+                assertEquals(SourceType.valueOf(MutationPolicy.DEFAULT), args[1]);
                 if (renameFailure != null) throw renameFailure;
                 name = (String) args[0];
                 yield null;

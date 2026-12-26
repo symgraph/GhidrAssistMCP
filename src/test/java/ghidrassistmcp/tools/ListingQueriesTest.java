@@ -257,6 +257,132 @@ class ListingQueriesTest {
         assertEquals(0x4000, program.getImageBase().getOffset());
     }
 
+    @Test void usesNativeImmediatePrefixForBothM68kReaders() throws Exception {
+        var m68k = new ProgramBuilder("m68k", "68000:BE:32:default");
+        try {
+            m68k.createMemory("code", "1000", 6);
+            m68k.setBytes("1000", "50 10 51 10 4e 75", true);
+            m68k.createFunction("1000");
+            var p = m68k.getProgram();
+            var instruction = p.getListing().getInstructionAt(m68k.addr("1000"));
+            assertTrue(instruction.toString().contains("#"), instruction.toString());
+            p.withTransaction("comment", () -> instruction.setComment(ghidra.program.model.listing.CommentType.EOL, "count"));
+            var range = new GetDisassemblyRangeTool().execute(Map.of("address","1000","length",6),p);
+            var fn = new GetCodeTool(null).execute(Map.of("function","1000","format","disassembly"),p);
+            for (var r : java.util.List.of(range,fn)) {
+                assertTrue(text(r).contains(instruction.toString() + " ; count"), text(r));
+            }
+        } finally { m68k.dispose(); }
+    }
+
+    @Test void previewExpandsInteriorByteAndClearPreservesMemoryLabelsAndComments() throws Exception {
+        var clear = new ClearCodeUnitsTool();
+        var addr = builder.addr("1000");
+        var listing = program.getListing();
+        var eol = ghidra.program.model.listing.CommentType.EOL;
+        program.withTransaction("comment", () -> listing.setComment(addr, eol, "keep"));
+        int original = program.getMemory().getInt(addr);
+        long revision = program.getModificationNumber();
+        var preview = clear.execute(Map.of("address","1002","length",1),program);
+        assertFalse(Boolean.TRUE.equals(preview.isError()), text(preview));
+        var data = (Map<?,?>)preview.structuredContent();
+        assertEquals("00001000",data.get("start"));
+        assertEquals("00001003",data.get("end"));
+        assertEquals(1,data.get("data"));
+        assertEquals(revision,program.getModificationNumber());
+        assertTrue(clear.execute(Map.of("address","103f","length",2,"preview",false),program).isError());
+        var result = clear.execute(Map.of("address","1002","length",1,"preview",false),program);
+        assertFalse(Boolean.TRUE.equals(result.isError()),text(result));
+        assertEquals("undefined",lookup("1000").get("kind"));
+        assertEquals("x::y",lookup("1000").get("label"));
+        assertEquals("keep",listing.getComment(eol,addr));
+        assertEquals(original,program.getMemory().getInt(addr));
+    }
+
+    @Test void clearingInsideFunctionRequiresExplicitConsent() throws Exception {
+        builder.setBytes("1020","90 c3",true);
+        builder.createFunction("1020");
+        var clear = new ClearCodeUnitsTool();
+        var result = clear.execute(Map.of("address","1021","length",1,"preview",false),program);
+        assertTrue(Boolean.TRUE.equals(result.isError()),text(result));
+        assertEquals("instruction",lookup("1021").get("kind"));
+        assertNotNull(program.getFunctionManager().getFunctionAt(builder.addr("1020")));
+        result = clear.execute(Map.of("address","1021","length",1,"preview",false,"remove_functions",true),program);
+        assertFalse(Boolean.TRUE.equals(result.isError()),text(result));
+        assertNull(program.getFunctionManager().getFunctionAt(builder.addr("1020")));
+        assertEquals("instruction",lookup("1020").get("kind"));
+        assertEquals("undefined",lookup("1021").get("kind"));
+    }
+
+    @Test void defaultSourceOverrideAndManualProtectionWorkAcrossBatchAndSingleRenames() throws Exception {
+        var backend = new ghidrassistmcp.GhidrAssistMCPBackend() {
+            @Override public Program getCurrentProgram() { return program; }
+        };
+        try {
+            backend.setAsyncExecutionEnabled(false);
+            var addr = builder.addr("1010");
+            var result = backend.callTool("rename_label",Map.of("address","1010","new_name","created"));
+            assertFalse(Boolean.TRUE.equals(result.isError()),text(result));
+            assertEquals(MutationPolicy.DEFAULT, result.meta().get("source_type"));
+            assertEquals(MutationPolicy.DEFAULT, program.getSymbolTable().getPrimarySymbol(addr).getSource().name());
+            backend.setMutationSource("USER_DEFINED");
+            result = backend.callTool("rename_label",Map.of("address","1010","new_name","manual"));
+            assertFalse(Boolean.TRUE.equals(result.isError()),text(result));
+            assertEquals(SourceType.USER_DEFINED,program.getSymbolTable().getPrimarySymbol(addr).getSource());
+            var batch = java.util.List.of(Map.of("target_type","data","identifier","1010","new_name","blocked"),
+                Map.of("target_type","data","identifier","1011","new_name","allowed"));
+            result = backend.callTool("rename_symbols_batch",Map.of("renames",batch,"source_type","ANALYSIS"));
+            assertTrue(text(result).contains("\"failed\":1"),text(result));
+            assertEquals("manual",lookup("1010").get("label"));
+            assertEquals(SourceType.ANALYSIS,program.getSymbolTable().getPrimarySymbol(builder.addr("1011")).getSource());
+            result = backend.callTool("rename_label",Map.of("address","1010","new_name","accepted",
+                "source_type","ANALYSIS","overwrite_user_defined",true));
+            assertFalse(Boolean.TRUE.equals(result.isError()),text(result));
+            assertEquals(SourceType.ANALYSIS,program.getSymbolTable().getPrimarySymbol(addr).getSource());
+        } finally { backend.shutdown(); }
+    }
+
+    @Test void sparseStructureCollapsesPaddingAndCanPageTheExpandedLayout() throws Exception {
+        var record = new ghidra.program.model.data.StructureDataType("Sparse",4096);
+        record.replaceAtOffset(0,DWordDataType.dataType,4,"first",null);
+        record.replaceAtOffset(4092,DWordDataType.dataType,4,"last",null);
+        program.withTransaction("Add sparse type", () -> {
+            program.getDataTypeManager().addDataType(record,null);
+        });
+        var backend = new ghidrassistmcp.GhidrAssistMCPBackend() {
+            @Override public Program getCurrentProgram() { return program; }
+        };
+        try {
+            backend.setAsyncExecutionEnabled(false);
+            var compact = backend.callTool("get_data_type",Map.of("name","Sparse"));
+            String body = text(compact);
+            assertTrue(body.contains("first") && body.contains("last"),body);
+            assertTrue(body.contains("[4088] (gap)"),body);
+            assertTrue(body.length() < 500);
+            var first = backend.callTool("get_data_type",Map.of("name","Sparse","compact",false));
+            var page = (Map<?,?>)first.structuredContent();
+            assertEquals(true,page.get("truncated"));
+            assertTrue(text(first).contains("first"));
+            assertFalse(text(first).contains("last"));
+            var second = backend.callTool("get_data_type",Map.of("name","Sparse","compact",false,
+                "continuation",page.get("continuation")));
+            assertTrue(text(second).contains("undefined"),text(second));
+            assertNotEquals(text(first),text(second));
+            var end = backend.callTool("get_data_type",Map.of("name","Sparse","compact",false,"start_line",4088));
+            assertTrue(text(end).contains("last"),text(end));
+        } finally { backend.shutdown(); }
+    }
+
+    @Test void saveRejectsReadOnlyAndActiveTransaction() throws Exception {
+        assertTrue(new SaveProgramTool(null,true).execute(Map.of(),program).isError());
+        int tx = program.startTransaction("busy");
+        try {
+            var result = new SaveProgramTool().execute(Map.of(),program);
+            assertTrue(result.isError());
+            assertTrue(text(result).contains("active transaction"));
+        } finally {program.endTransaction(tx,false);}
+    }
+
     private Map<?, ?> lookup(String address) {
         var tool = new GetDataVariableTool();
         var result = tool.execute(Map.of("address", address), program);

@@ -235,17 +235,8 @@ public class GetCodeTool implements McpTool {
             Instruction instruction = instrIter.next();
 
             result.append(instruction.getAddress()).append(": ");
-            result.append(instruction.getMnemonicString());
-
-            // Add operands
-            for (int i = 0; i < instruction.getNumOperands(); i++) {
-                if (i == 0) {
-                    result.append(" ");
-                } else {
-                    result.append(", ");
-                }
-                result.append(instruction.getDefaultOperandRepresentation(i));
-            }
+            // Ghidra owns architecture-specific prefixes, separators and suffixes.
+            result.append(instruction);
 
             // Add any comments
             String comment = instruction.getComment(CommentType.EOL);

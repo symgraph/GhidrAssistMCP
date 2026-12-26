@@ -177,6 +177,7 @@ class RenameSymbolToolTest {
             this.address = address;
             this.namespace = namespace;
             function = fake(Function.class, (method, args) -> switch (method.getName()) {
+                case "getSymbol", "getSignatureSource", "getParameters" -> null;
                 case "getName" -> args.length > 0 && Boolean.TRUE.equals(args[0])
                     && !this.namespace.isGlobal()
                     ? this.namespace.getName(true) + "::" + this.name : this.name;
@@ -191,7 +192,7 @@ class RenameSymbolToolTest {
                 }
                 case "setName" -> {
                     assertTrue(SwingUtilities.isEventDispatchThread());
-                    assertEquals(SourceType.USER_DEFINED, args[1]);
+                    assertEquals(SourceType.valueOf(MutationPolicy.DEFAULT), args[1]);
                     renameCalls++;
                     if (renameFailure != null) throw renameFailure;
                     this.name = (String) args[0];

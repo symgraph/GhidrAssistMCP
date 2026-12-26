@@ -34,6 +34,8 @@ public final class RationalizedToolCatalog {
         c.tools.add(new CompareFunctionSignaturesTool(service));
         c.tools.add(new SearchStringFragmentsTool());
         c.tools.add(new GetDisassemblyRangeTool());
+        c.tools.add(new ClearCodeUnitsTool());
+        c.tools.add(new SaveProgramTool());
         for (ProjectControlTool.Operation operation : ProjectControlTool.Operation.values()) {
             c.tools.add(new ProjectControlTool(operation));
         }
@@ -87,7 +89,7 @@ public final class RationalizedToolCatalog {
         action("variables", "set_prototype", "set_function_prototype", "Parse and apply a C function prototype at a function's entry address.").alias("address", "function_address").parameters("address", "prototype").required("address", "prototype").mutation(true, true).longRunning(false);
 
         action("types", "list", "list_data_types", "List data types with optional name/category substring filters and pagination.").parameters("filter", "category", "offset", "limit").readOnly();
-        action("types", "get", "get_data_type", "Get a data type's details by name and optional category path.").parameters("name", "category").required("name").readOnly();
+        action("types", "get", "get_data_type", "Get a data type's details by name and optional category path.").parameters("name", "category", "compact").required("name").readOnly();
         action("types", "set", "set_data_type", "Apply a data type to memory at an address. Supports array suffixes and array_count; replaces existing code/data units.").parameters("address", "data_type", "array_count").required("address", "data_type").mutation(true, true);
         // create_struct is served by the more capable struct implementation, avoiding a duplicate tool.
         action("types", "create_enum", "create_enum", "Create an enumeration data type from name/value pairs.").parameters("name", "category", "size", "values").required("name", "values").mutation(false, false);

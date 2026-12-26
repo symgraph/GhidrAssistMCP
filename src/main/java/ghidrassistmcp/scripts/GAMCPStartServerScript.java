@@ -30,6 +30,8 @@ public class GAMCPStartServerScript extends GhidraScript {
         boolean waitForClients = false;
         String completionFile = null;
         String toolProfile = "default";
+        String source = ghidrassistmcp.tools.MutationPolicy.DEFAULT;
+        int bytes = 32768, lines = 300, items = 100;
 
         // Parse optional arguments: host=... port=... wait=true|false
         String[] args = getScriptArgs();
@@ -47,6 +49,14 @@ public class GAMCPStartServerScript extends GhidraScript {
                     waitForClients = Boolean.parseBoolean(arg.substring(5));
                 } else if (arg.startsWith("completion_file=")) {
                     completionFile = arg.substring("completion_file=".length()).trim();
+                } else if (arg.startsWith("source_type=")) {
+                    source = arg.substring(12).trim();
+                } else if (arg.startsWith("max_bytes=")) {
+                    bytes = Integer.parseInt(arg.substring(10));
+                } else if (arg.startsWith("max_lines=")) {
+                    lines = Integer.parseInt(arg.substring(10));
+                } else if (arg.startsWith("max_items=")) {
+                    items = Integer.parseInt(arg.substring(10));
                 } else if (arg.startsWith("tool_profile=")) {
                     toolProfile = arg.substring("tool_profile=".length()).trim();
                 }
@@ -65,17 +75,26 @@ public class GAMCPStartServerScript extends GhidraScript {
         }
 
         Msg.info(this, "Starting headless MCP server for: " + currentProgram.getName());
-        mcpServer.start(currentProgram, host, port, toolProfile);
+        mcpServer.start(currentProgram, host, port, toolProfile, source, new ghidrassistmcp.ReadBudget(bytes, lines, items));
         Msg.info(this, "Headless MCP server ready on " + host + ":" + port);
         if (waitForClients) {
-                waitUntilCancelled(mcpServer, completionFile);
+            waitUntilCancelled(mcpServer, completionFile);
         }
     }
 
     private void waitUntilCancelled(GhidrAssistMCPHeadlessServer mcpServer, String completionFile) {
-        Msg.info(this, "Headless MCP server wait mode enabled; cancel the script or terminate analyzeHeadless to stop");
+        // The script normally holds one transaction across run(). End only our own
+        // transaction so tools commit independently and DomainFile.save can lock.
+        end(true);
         try {
+            mcpServer.enableFinishSession();
+            Msg.info(this, "Headless MCP server wait mode enabled. Use finish_session or the configured completion file to stop");
             while (!monitor.isCancelled() && mcpServer.isRunning()) {
+                if (mcpServer.isFinishRequested()) {
+                    // Let the transport flush the acknowledgement before stopping Jetty.
+                    Thread.sleep(500);
+                    break;
+                }
                 if (completionFile != null && !completionFile.isBlank() && Files.isRegularFile(Path.of(completionFile))) {
                     Msg.info(this, "Headless MCP completion file observed; saving and closing the session");
                     break;
@@ -85,7 +104,7 @@ public class GAMCPStartServerScript extends GhidraScript {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            mcpServer.stop();
+            try { mcpServer.stop(); } finally { start(); }
         }
     }
 }

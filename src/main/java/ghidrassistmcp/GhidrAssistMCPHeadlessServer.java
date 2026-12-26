@@ -22,6 +22,7 @@ public class GhidrAssistMCPHeadlessServer {
 
     private GhidrAssistMCPServer server;
     private HeadlessBackend headlessBackend;
+    private volatile boolean finishRequested;
     private volatile boolean running = false;
 
     private GhidrAssistMCPHeadlessServer() {
@@ -54,6 +55,11 @@ public class GhidrAssistMCPHeadlessServer {
      * intended only for a disposable, container-isolated analysis environment.
      */
     public synchronized void start(Program program, String host, int port, String toolProfile) throws Exception {
+        start(program, host, port, toolProfile, ghidrassistmcp.tools.MutationPolicy.DEFAULT, ReadBudget.DEFAULT);
+    }
+
+    public synchronized void start(Program program, String host, int port, String toolProfile,
+            String source, ReadBudget budget) throws Exception {
         if (running) {
             Msg.info(this, "Headless MCP server already running, updating program");
             if (headlessBackend != null) {
@@ -69,7 +75,13 @@ public class GhidrAssistMCPHeadlessServer {
         }
 
         // Create a backend wrapper that holds the program directly
+        finishRequested = false;
+        if (!ghidrassistmcp.tools.MutationPolicy.SOURCES.contains(source))
+            throw new IllegalArgumentException("Unsupported source_type: " + source);
         headlessBackend = new HeadlessBackend(program);
+        headlessBackend.registerTool(new ghidrassistmcp.tools.SaveProgramTool(null, launcherReadOnly()));
+        headlessBackend.setReadBudget(budget);
+        headlessBackend.setMutationSource(source);
         if ("agent_lab".equals(toolProfile)) {
             headlessBackend.enableAgentLabTools();
             Msg.info(this, "Enabled sandbox-only agent lab MCP tool profile");
@@ -110,6 +122,28 @@ public class GhidrAssistMCPHeadlessServer {
             instance = null;
         }
     }
+
+    // Ghidra 12.x exposes a public setter but no getter. In -process -readOnly mode
+    // the domain file can still claim to be writable. Fail closed if the flag moves.
+    private static boolean launcherReadOnly() {
+        try {
+            var options = ghidra.app.util.headless.HeadlessAnalyzer.getInstance().getOptions();
+            var flag = options.getClass().getDeclaredField("readOnly");
+            return !flag.trySetAccessible() || flag.getBoolean(options);
+        } catch (Exception e) {
+            Msg.warn(GhidrAssistMCPHeadlessServer.class, "Cannot verify headless save policy. Save disabled.", e);
+            return true;
+        }
+    }
+
+    public synchronized void enableFinishSession() {
+        headlessBackend.registerTool(new ghidrassistmcp.tools.SaveProgramTool(() -> {
+            headlessBackend.stopAcceptingOperations();
+            finishRequested = true;
+        }, launcherReadOnly()));
+    }
+
+    public boolean isFinishRequested() { return finishRequested; }
 
     public boolean isRunning() {
         return running;

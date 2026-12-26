@@ -53,6 +53,8 @@ public class TypesTool implements McpTool {
                     "enum", List.of("list", "get", "set", "create_struct", "create_enum", "create_typedef", "delete")
                 )),
                 Map.entry("name", Map.of("type", "string", "description", "Type name (for get/create/delete)")),
+                Map.entry("compact", Map.of("type","boolean","default",true,
+                    "description","Collapse unassigned structure padding into gap ranges")),
                 Map.entry("category", Map.of("type", "string", "description", "Category path (optional)")),
                 Map.entry("filter", Map.of("type", "string", "description", "Name filter (for list)")),
                 Map.entry("offset", Map.of("type", "integer", "description", "Pagination offset (for list)")),
@@ -154,13 +156,19 @@ public class TypesTool implements McpTool {
         if (dt instanceof Structure) {
             Structure struct = (Structure) dt;
             sb.append("Type: Structure\n\nFields:\n");
-            for (DataTypeComponent comp : struct.getComponents()) {
+            boolean compact = !Boolean.FALSE.equals(arguments.get("compact"));
+            int end = 0;
+            for (DataTypeComponent comp : compact ? struct.getDefinedComponents() : struct.getComponents()) {
+                if (compact && comp.getOffset() > end) {
+                    sb.append(String.format("  +0x%04x [%3d] (gap)%n", end, comp.getOffset() - end));
+                }
+                end = Math.max(end, comp.getOffset() + comp.getLength());
                 String dtName = comp.getDataType().getName();
-                if (dtName.equalsIgnoreCase("undefined")) continue;
                 sb.append(String.format("  +0x%04x [%3d] %-20s %s\n",
                     comp.getOffset(), comp.getLength(), dtName,
                     comp.getFieldName() != null ? comp.getFieldName() : "(unnamed)"));
             }
+            if (compact && end < size) sb.append(String.format("  +0x%04x [%3d] (gap)%n", end, size - end));
         } else if (dt instanceof Enum) {
             Enum enumType = (Enum) dt;
             sb.append("Type: Enum\n\nValues:\n");

@@ -14,8 +14,8 @@ class RationalizedToolCatalogTest {
         try {
             var all = backend.getAllTools();
             var available = backend.getAvailableTools();
-            assertEquals(107, all.size());
-            assertEquals(100, available.size());
+            assertEquals(109, all.size());
+            assertEquals(102, available.size());
             for (String name : Set.of("preview_structure", "compare_function_signatures",
                     "search_string_fragments", "inspect_dispatch_table")) {
                 var tool = available.stream().filter(t -> t.name().equals(name)).findFirst().orElseThrow();
@@ -23,7 +23,7 @@ class RationalizedToolCatalogTest {
                 assertTrue(tool.annotations().idempotentHint());
                 assertNotNull(tool.outputSchema());
             }
-            assertEquals(107, all.stream().map(McpSchema.Tool::name).distinct().count());
+            assertEquals(109, all.stream().map(McpSchema.Tool::name).distinct().count());
             Map<String, McpSchema.Tool> tools = available.stream().collect(Collectors.toMap(McpSchema.Tool::name, t -> t));
             Set<String> hidden = Set.of("get_code", "types", "struct", "comments", "variables", "xrefs", "classes", "bookmarks", "analysis_options", "analysis_control", "project_files", "scripts", "get_function_signature");
             assertTrue(tools.keySet().stream().noneMatch(hidden::contains));
@@ -37,7 +37,7 @@ class RationalizedToolCatalogTest {
             assertTrue(lookup.annotations().readOnlyHint());
             assertTrue(lookup.annotations().idempotentHint());
             assertNotNull(lookup.outputSchema());
-            assertEquals(Set.of("address", "program_name"), ((Map<?, ?>) lookup.inputSchema().get("properties")).keySet());
+            assertEquals(Set.of("address", "program_name", "max_bytes", "max_lines", "max_items", "continuation"), ((Map<?, ?>) lookup.inputSchema().get("properties")).keySet());
             assertEquals(java.util.List.of("address"), lookup.inputSchema().get("required"));
             assertTrue(tools.get("get_comment").annotations().readOnlyHint());
             assertFalse(tools.get("set_comment").annotations().readOnlyHint());

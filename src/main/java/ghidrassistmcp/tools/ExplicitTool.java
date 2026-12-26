@@ -85,6 +85,7 @@ public final class ExplicitTool implements McpTool {
                 properties.put(key, describeParameter(key, original.get(implementation)));
             }
         }
+        if (MutationPolicy.supports(name)) MutationPolicy.describe(properties);
         List<String> requiredNames = required == null
             ? source.required() == null ? List.of() : source.required().stream()
                 .filter(properties::containsKey).toList()

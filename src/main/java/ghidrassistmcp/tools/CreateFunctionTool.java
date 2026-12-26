@@ -16,7 +16,6 @@ import ghidra.program.model.listing.CodeUnit;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Listing;
 import ghidra.program.model.listing.Program;
-import ghidra.program.model.symbol.SourceType;
 import ghidrassistmcp.McpTool;
 import io.modelcontextprotocol.spec.McpSchema;
 public class CreateFunctionTool implements McpTool {
@@ -104,7 +103,7 @@ public class CreateFunctionTool implements McpTool {
 
         AttemptResult attempt = null;
         if (!clearExisting) {
-            attempt = createAttempt(currentProgram, entryPoint, name, false, 0, false);
+            attempt = createAttempt(currentProgram, entryPoint, name, false, 0, false, MutationPolicy.from(arguments));
             if (!attempt.success() && !attempt.retryable()) {
                 return error("Failed to create function at " + addressStr + ": " + attempt.detail());
             }
@@ -112,7 +111,7 @@ public class CreateFunctionTool implements McpTool {
 
         if (attempt == null || !attempt.success()) {
             String initialFailure = attempt == null ? null : attempt.detail();
-            attempt = createAttempt(currentProgram, entryPoint, name, clearExisting, clearLength, true);
+            attempt = createAttempt(currentProgram, entryPoint, name, clearExisting, clearLength, true, MutationPolicy.from(arguments));
             if (!attempt.success()) {
                 String detail = initialFailure == null ? attempt.detail()
                     : "initial attempt: " + initialFailure + "; retry: " + attempt.detail();
@@ -140,7 +139,7 @@ public class CreateFunctionTool implements McpTool {
     public boolean isDestructive() { return true; }
 
     private AttemptResult createAttempt(Program program, Address entryPoint, String name,
-            boolean clearExisting, int clearLength, boolean disassemble) {
+            boolean clearExisting, int clearLength, boolean disassemble, MutationPolicy policy) {
         int txId = program.startTransaction("Create function");
         boolean committed = false;
         String stage = "function creation";
@@ -175,7 +174,8 @@ public class CreateFunctionTool implements McpTool {
             }
             if (name != null && !name.isEmpty()) {
                 stage = "rename";
-                function.setName(name, SourceType.USER_DEFINED);
+                policy.check(function.getSymbol());
+                function.setName(name, policy.source());
             }
             committed = true;
             return new AttemptResult(function, clearResult, null, false);
